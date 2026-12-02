@@ -70,6 +70,21 @@
   a { color: var(--accent); }
   .status-ok { color: var(--ok); }
   [hidden] { display: none !important; }
+  /* progress panel: sticks to the bottom of the window while a job runs */
+  .prog { position: sticky; bottom: 12px; z-index: 5; background: var(--panel); border: 1px solid var(--border);
+          border-radius: 12px; padding: 12px 14px; margin-top: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+  .prog .head, .prog .sub { display: flex; justify-content: space-between; gap: 12px; }
+  .prog .head { font-weight: 600; font-size: 14px; }
+  .prog .head span:first-child, .prog .sub span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prog .sub { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+  .track { height: 10px; border-radius: 999px; background: var(--input); border: 1px solid var(--border);
+           overflow: hidden; margin-top: 8px; }
+  .track > div { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width .4s ease; }
+  .track.stage { height: 4px; margin-top: 6px; }
+  .track.stage > div { background: var(--muted); }
+  .track.indet > div { width: 35% !important; animation: indet 1.3s ease-in-out infinite; transition: none; }
+  @keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
+  @media (prefers-reduced-motion: reduce) { .track.indet > div { animation: none; width: 100% !important; opacity: .35; } }
   .group { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; }
   .group h3 { font-size: 13px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
   .pill { font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
@@ -225,6 +240,12 @@
     <pre id="log" hidden></pre>
     <div id="results" class="results"></div>
   </section>
+  <div id="prog" class="prog" hidden role="status" aria-live="polite">
+    <div class="head"><span id="progLabel">Starting…</span><span id="progPct"></span></div>
+    <div class="track" id="progTrack"><div id="progFill"></div></div>
+    <div class="track stage" id="stageTrack" hidden><div id="stageFill"></div></div>
+    <div class="sub"><span id="progDetail"></span><span id="progEta"></span></div>
+  </div>
   <footer>
     <span>Downloader: yt-dlp <strong id="ytdlpVer">…</strong></span>
     <button id="updateBtn" type="button" class="small">Check for updates</button>
@@ -438,10 +459,44 @@ async function waitJob(job, statusEl) {
     const d = await r.json();
     if (!r.ok) throw new Error(d.error);
     log.textContent = d.log.join("\n"); log.scrollTop = log.scrollHeight;
-    if (d.status !== "running") { currentJob = null; return d; }
-    statusEl.textContent = "Working…";
-    await new Promise(res => setTimeout(res, 800));
+    if (d.status !== "running") { currentJob = null; $("prog").hidden = true; return d; }
+    statusEl.textContent = "";
+    renderProgress(d.progress, d.started);
+    await new Promise(res => setTimeout(res, 700));
   }
+}
+
+function fmtDur(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+}
+const PHASE_LABELS = {
+  info: "Fetching video info", analyse: "Finding highlights", download: "Downloading the full video (needed once)",
+  titles: "Writing titles with Claude", done: "Finishing",
+};
+function renderProgress(p, started) {
+  $("prog").hidden = false;
+  const elapsed = started ? Date.now() / 1000 - started : 0;
+  let label = "Starting…", overall = null, stage = null;
+  if (p) {
+    if (p.phase === "clips") {
+      label = `Clip ${p.clip} of ${p.clips} · ${p.label}`;
+      stage = p.pct;
+    } else {
+      label = PHASE_LABELS[p.phase] || p.label;
+    }
+    overall = p.overall;
+  }
+  $("progLabel").textContent = label;
+  $("progPct").textContent = overall == null ? "" : `${Math.floor(overall)}%`;
+  $("progTrack").classList.toggle("indet", overall == null);
+  $("progFill").style.width = overall == null ? "" : `${overall}%`;
+  $("stageTrack").hidden = stage == null || (p && p.clips <= 1);
+  if (stage != null) $("stageFill").style.width = `${stage}%`;
+  $("progDetail").textContent = (p && p.detail) || "";
+  const eta = p && p.eta != null ? ` · about ${fmtDur(p.eta)} left` : "";
+  $("progEta").textContent = `${fmtDur(elapsed)} elapsed${eta}`;
 }
 $("cancelBtn").onclick = () => { if (currentJob) api(`/api/job/${currentJob}/cancel`); batchCancelled = true; };
 let lastJob = null;

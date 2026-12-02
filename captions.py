@@ -101,13 +101,19 @@ def whisper_available() -> bool:
         return False
 
 
-def transcribe(media: Path, model_size: str = "small", lang: str | None = None, log=print) -> list[Word]:
+def transcribe(media: Path, model_size: str = "small", lang: str | None = None, log=print,
+               progress=None) -> list[Word]:
     """Transcribe locally with faster-whisper (optional dependency)."""
     from faster_whisper import WhisperModel
     log(f"   transcribing with Whisper ({model_size}) - first run downloads the model...")
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(str(media), word_timestamps=True, vad_filter=True, language=lang)
-    return [Word(w.start, w.end, w.word.strip()) for s in segments for w in (s.words or []) if w.word.strip()]
+    segments, info = model.transcribe(str(media), word_timestamps=True, vad_filter=True, language=lang)
+    words = []
+    for seg in segments:  # a generator: transcription happens as we iterate
+        words += [Word(w.start, w.end, w.word.strip()) for w in (seg.words or []) if w.word.strip()]
+        if progress and getattr(info, "duration", 0):
+            progress(seg.end / info.duration, f"{seg.end:.0f}s of {info.duration:.0f}s")
+    return words
 
 
 def words_between(words: list[Word], start: float, end: float) -> list[Word]:

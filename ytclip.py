@@ -25,7 +25,10 @@ from __future__ import annotations
 __version__ = "1.1.0"
 
 import argparse
+import json
 import re
+import threading
+import time
 import shutil
 import subprocess
 import sys
@@ -105,9 +108,102 @@ def read_clips_file(path: Path) -> list[Clip]:
 
 
 # ---------------------------------------------------------------- yt-dlp
+class Progress:
+    """Reports progress as machine-readable lines ('@@progress {json}') for the web UI.
+
+    The work is split into phases: "info" -> "analyse" (finding highlights) -> "clips"
+    -> "titles". During "clips" each clip goes through stages (download, face tracking or
+    transcription, encode); `overall` is the fraction of all clips done."""
+    STAGES = {"download": (0.0, 0.6), "cut": (0.45, 0.6), "face": (0.6, 0.7),
+              "transcribe": (0.6, 0.7), "encode": (0.7, 1.0)}
+
+    def __init__(self, enabled: bool = False):
+        self.enabled = enabled
+        self.phase, self.label, self.stage = "info", "", None
+        self.clip = self.clips = 0
+        self.t0 = None
+        self.per_clip = 0.0
+        self.last = 0.0
+        self.lock = threading.Lock()
+
+    def set_phase(self, phase: str, label: str) -> None:
+        self.phase, self.label, self.stage = phase, label, None
+        self.update(None, force=True)
+
+    def start_clip(self, i: int, n: int, reset_clock: bool = False) -> None:
+        if self.t0 is None or reset_clock:
+            # time-left estimates extrapolate from clip work only (not one-off downloads)
+            self.t0 = time.time() - (i - 1) * self.per_clip if reset_clock and self.per_clip else time.time()
+        self.phase, self.clip, self.clips = "clips", i, n
+
+    def set_stage(self, stage: str, label: str) -> None:
+        self.stage, self.label = stage, label
+        self.update(0.0 if stage in self.STAGES else None, force=True)
+
+    def update(self, frac: float | None = None, detail: str = "", eta: float | None = None,
+               force: bool = False) -> None:
+        if not self.enabled:
+            return
+        now = time.time()
+        with self.lock:
+            if not force and now - self.last < 0.3:
+                return
+            self.last = now
+        if frac is not None:
+            frac = max(0.0, min(1.0, frac))
+        overall = None
+        if self.phase == "clips" and self.clips:
+            a, b = self.STAGES.get(self.stage, (0.0, 0.0))
+            overall = ((self.clip - 1) + a + (b - a) * (frac or 0.0)) / self.clips
+            if eta is None and self.t0 and overall > 0.03:
+                eta = (now - self.t0) * (1 - overall) / overall
+        else:  # analyse / full download / titles: the bar shows this phase's own progress
+            overall = frac
+        msg = {"phase": self.phase, "label": self.label, "pct": None if frac is None else round(frac * 100, 1),
+               "overall": None if overall is None else round(overall * 100, 1),
+               "clip": self.clip, "clips": self.clips, "detail": detail,
+               "eta": None if eta is None else round(eta)}
+        print("@@progress " + json.dumps(msg), flush=True)
+
+
+PROGRESS = Progress(False)
+
+
+def _fmt_bytes(n: float | None) -> str:
+    if n is None:
+        return "?"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def _ydl_hook(d: dict) -> None:
+    """yt-dlp progress hook -> PROGRESS."""
+    if d.get("status") != "downloading":
+        return
+    total = d.get("total_bytes") or d.get("total_bytes_estimate")
+    done = d.get("downloaded_bytes") or 0
+    kind = "audio" if (d.get("info_dict") or {}).get("vcodec") == "none" else "video"
+    speed = d.get("speed")
+    detail = f"{kind}: {_fmt_bytes(done)} of {_fmt_bytes(total)}" + (f" · {_fmt_bytes(speed)}/s" if speed else "")
+    frac = done / total if total else None
+    if frac is not None and PROGRESS.phase == "analyse":
+        frac *= 0.5  # audio download is the first half of "finding highlights"; analysis is the rest
+    PROGRESS.update(frac, detail, d.get("eta") if PROGRESS.phase not in ("clips", "analyse") else None)
+
+
+def _pp_hook(d: dict) -> None:
+    if d.get("status") == "started" and d.get("postprocessor") in ("Merger", "FFmpegMerger"):
+        PROGRESS.update(0.99, "merging video and audio", force=True)
+
+
 def base_opts(args) -> dict:
     opts = {"quiet": not args.verbose, "no_warnings": not args.verbose,
-            "noprogress": not args.verbose}
+            "noprogress": not args.verbose,
+            # long videos: be patient with slow or flaky connections
+            "retries": 10, "fragment_retries": 10, "socket_timeout": 30,
+            "progress_hooks": [_ydl_hook], "postprocessor_hooks": [_pp_hook]}
     if args.cookies:
         opts["cookiefile"] = args.cookies
     if args.cookies_from_browser:
@@ -149,12 +245,46 @@ def _ytdl(url: str, dest_stem: Path, args, extra: dict) -> Path:
     return files[0]
 
 
-def download_section(url: str, clip: Clip, dest_stem: Path, args) -> Path:
-    """Download just [start, end] of the video (fast path). Returns the file path."""
-    return _ytdl(url, dest_stem, args, {
-        "download_ranges": download_range_func(None, [(clip.start, clip.end)]),
-        "force_keyframes_at_cuts": True,  # frame-accurate cuts
-    })
+def estimate_bitrate(info: dict | None, args) -> float:
+    """Rough bytes/second of the stream we'll download (for progress estimates)."""
+    fmts = (info or {}).get("formats") or []
+    if args.format == "mp3":
+        rates = [f.get("abr") or f.get("tbr") for f in fmts if f.get("vcodec") == "none"]
+    else:
+        rates = [f.get("tbr") for f in fmts
+                 if f.get("vcodec") not in (None, "none") and (f.get("height") or 0) <= args.height]
+    rates = [r for r in rates if r]
+    kbps = (max(rates) if rates else 2500) + (0 if args.format == "mp3" else 130)
+    return kbps * 1000 / 8
+
+
+def download_section(url: str, clip: Clip, dest_stem: Path, args, info: dict | None = None) -> Path:
+    """Download just [start, end] of the video (fast path). Returns the file path.
+    yt-dlp can't report progress for ranged downloads, so watch the file grow and
+    compare with the size expected from the stream's bitrate."""
+    expected = estimate_bitrate(info, args) * clip.duration
+    stop = threading.Event()
+
+    def watch():
+        t0 = time.time()
+        while not stop.wait(0.5):
+            size = sum(f.stat().st_size for f in dest_stem.parent.glob(dest_stem.name + "*") if f.is_file())
+            el = time.time() - t0
+            if not size:  # ffmpeg is still connecting / seeking into the video
+                PROGRESS.update(None, f"connecting and seeking to {fmt_time(clip.start)}… {el:.0f}s")
+                continue
+            PROGRESS.update(min(0.97, size / expected) if expected else None,
+                            f"{_fmt_bytes(size)} of ~{_fmt_bytes(expected)}"
+                            + (f" · {_fmt_bytes(size / el)}/s" if el > 1 else ""))
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    try:
+        return _ytdl(url, dest_stem, args, {
+            "download_ranges": download_range_func(None, [(clip.start, clip.end)]),
+            "force_keyframes_at_cuts": True,  # frame-accurate cuts
+        })
+    finally:
+        stop.set()
 
 
 def download_full(url: str, dest_stem: Path, args) -> Path:
@@ -169,14 +299,29 @@ def cut_local(src: Path, clip: Clip, dest: Path, args) -> Path:
              ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"])
     ffmpeg("-ss", f"{clip.start:.3f}", "-i", str(src), "-t", f"{clip.duration:.3f}",
-           *codec, str(out), verbose=args.verbose)
+           *codec, str(out), verbose=args.verbose, duration=clip.duration)
     return out
 
 
 # ---------------------------------------------------------------- ffmpeg
-def ffmpeg(*a: str, verbose: bool = False, cwd: Path | None = None) -> None:
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "info" if verbose else "error", *a]
-    subprocess.run(cmd, check=True, cwd=cwd)
+def ffmpeg(*a: str, verbose: bool = False, cwd: Path | None = None, duration: float | None = None) -> None:
+    """Run ffmpeg. With `duration` (seconds of output), report encoding progress."""
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "info" if verbose else "error"]
+    if not duration or not PROGRESS.enabled:
+        subprocess.run(cmd + list(a), check=True, cwd=cwd)
+        return
+    proc = subprocess.Popen(cmd + ["-progress", "pipe:1", "-nostats", *a], stdout=subprocess.PIPE,
+                            text=True, cwd=cwd)
+    speed = ""
+    for line in proc.stdout:
+        key, _, val = line.strip().partition("=")
+        if key == "speed":
+            speed = val
+        elif key in ("out_time_us", "out_time_ms") and val.lstrip("-").isdigit():
+            done = int(val) / 1_000_000
+            PROGRESS.update(done / duration, f"{done:.0f}s of {duration:.0f}s" + (f" · {speed}" if speed else ""))
+    if proc.wait() != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 
 def probe_size(path: Path) -> tuple[int, int]:
@@ -204,8 +349,9 @@ def finish(src: Path, out: Path, args, clip: "Clip | None" = None, words=None,
         if getattr(args, "vertical_mode", "face") == "face":
             import facetrack
             if facetrack.available():
+                PROGRESS.set_stage("face", "finding the speaker's face")
                 try:
-                    face = facetrack.plan_crop(src, work)
+                    face = facetrack.plan_crop(src, work, progress=PROGRESS.update)
                 except Exception as e:
                     print(f"   face tracking failed ({e}); using centre crop")
             else:
@@ -221,8 +367,9 @@ def finish(src: Path, out: Path, args, clip: "Clip | None" = None, words=None,
             rel = [captions.Word(w.start - clip.start, w.end - clip.start, w.text)
                    for w in captions.words_between(words, clip.start, clip.end)]
         if not rel and args.caption_source in ("auto", "whisper") and captions.whisper_available():
+            PROGRESS.set_stage("transcribe", "transcribing speech (Whisper)")
             try:
-                rel = captions.transcribe(src, args.whisper_model, None)
+                rel = captions.transcribe(src, args.whisper_model, None, progress=PROGRESS.update)
             except Exception as e:
                 print(f"   whisper failed: {e}")
         if rel:
@@ -238,17 +385,20 @@ def finish(src: Path, out: Path, args, clip: "Clip | None" = None, words=None,
                   + ("" if captions.whisper_available() else " (install faster-whisper to transcribe locally)"))
     if args.speed != 1.0:
         vf.append(f"setpts=PTS/{args.speed}")
+    out_dur = (((clip.end - clip.start) if clip else 0) / args.speed) or None
+    PROGRESS.set_stage("encode", "encoding" + (" with captions" if used_words else ""))
 
     if args.format == "mp3":
         af = [f"atempo={args.speed}"] if args.speed != 1.0 else []
         ffmpeg("-i", str(src), "-vn", *(["-af", ",".join(af)] if af else []),
-               "-c:a", "libmp3lame", "-q:a", "2", str(out), verbose=v)
+               "-c:a", "libmp3lame", "-q:a", "2", str(out), verbose=v, duration=out_dur)
     elif args.format == "gif":
         fps, w = args.gif_fps, args.gif_width
         chain = ",".join(vf + [f"fps={fps}", f"scale={w}:-1:flags=lanczos",
                                "split[a][b]", "[a]palettegen=stats_mode=diff[p]",
                                "[b][p]paletteuse=dither=bayer:bayer_scale=4"])
-        ffmpeg("-i", str(src), "-filter_complex", chain, "-loop", "0", str(out), verbose=v, cwd=work)
+        ffmpeg("-i", str(src), "-filter_complex", chain, "-loop", "0", str(out), verbose=v, cwd=work,
+               duration=out_dur)
     else:  # mp4
         if not vf and args.speed == 1.0 and not args.mute:
             shutil.move(str(src), out)  # already a clean mp4 clip
@@ -257,7 +407,8 @@ def finish(src: Path, out: Path, args, clip: "Clip | None" = None, words=None,
             ["-af", f"atempo={args.speed}"] if args.speed != 1.0 else []) + ["-c:a", "aac", "-b:a", "160k"]
         ffmpeg("-i", str(src), *(["-vf", ",".join(vf)] if vf else []),
                "-c:v", "libx264", "-preset", "medium", "-crf", str(args.crf),
-               "-pix_fmt", "yuv420p", *a_args, "-movflags", "+faststart", str(out), verbose=v, cwd=work)
+               "-pix_fmt", "yuv420p", *a_args, "-movflags", "+faststart", str(out), verbose=v, cwd=work,
+               duration=out_dur)
     return used_words
 
 
@@ -323,6 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cookies-from-browser", metavar="BROWSER", help="e.g. chrome, firefox")
     p.add_argument("--update", action="store_true", help="update yt-dlp to the latest version and exit")
     p.add_argument("--version", action="store_true", help="show the yt-dlp version in use and exit")
+    p.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)  # machine-readable, for the web UI
     p.add_argument("-v", "--verbose", action="store_true")
     return p
 
@@ -341,6 +493,7 @@ def main(argv=None) -> int:
         return 0
     if not args.url:
         parser.error("a video URL or file is required")
+    PROGRESS.enabled = args.progress
     if shutil.which("ffmpeg") is None:
         sys.exit("ffmpeg is required and was not found on PATH")
     if not 0.5 <= args.speed <= 2.0:
@@ -354,6 +507,7 @@ def main(argv=None) -> int:
     else:
         local = None
         print("Fetching video info...", file=sys.stderr if args.list_only else sys.stdout)
+        PROGRESS.set_phase("info", "fetching video info")
         info = get_info(args.url, args)
     title, total = info.get("title", "video"), info.get("duration") or 0
     chapters = info.get("chapters") or []
@@ -403,13 +557,14 @@ def main(argv=None) -> int:
     if args.auto:
         import highlights
         print(f"Finding highlights ({args.method})...", file=sys.stderr if args.list_only else sys.stdout)
+        PROGRESS.set_phase("analyse", "finding highlights")
         log = (lambda m: print(m, file=sys.stderr)) if args.list_only else print
         try:
             found = highlights.suggest(str(local or args.url), info, args.method, args.auto, args.length,
                                        (args.keywords or "").split(","), base_opts(args), args.lang,
                                        skip_intro=args.skip_intro, snap=not args.no_snap,
                                        words=get_words() if (not args.no_snap or args.method == "keywords") else [],
-                                       log=log)
+                                       log=log, progress=PROGRESS.update)
         except (ValueError, RuntimeError, yt_dlp.utils.DownloadError) as e:
             sys.exit(f"auto mode failed: {e}")
         if not found:
@@ -443,6 +598,7 @@ def main(argv=None) -> int:
     use_fallback = args.full_download or local is not None
     with tempfile.TemporaryDirectory(prefix="ytclip_") as tmp:
         for i, c in enumerate(clips, 1):
+            PROGRESS.start_clip(i, len(clips))
             label = f"[{i}/{len(clips)}] {fmt_time(c.start)} -> {fmt_time(c.end)} ({c.duration:.1f}s)"
             print(label + (f"  {c.name}" if c.name else ""))
             if single_file:
@@ -455,7 +611,8 @@ def main(argv=None) -> int:
                 raw = None
                 if not use_fallback:
                     try:
-                        raw = download_section(args.url, c, Path(tmp) / f"part{i}", args)
+                        PROGRESS.set_stage("download", "downloading")
+                        raw = download_section(args.url, c, Path(tmp) / f"part{i}", args, info)
                     except yt_dlp.utils.DownloadError:
                         print("   section download blocked; falling back to full download + local cut")
                         use_fallback = True
@@ -463,10 +620,13 @@ def main(argv=None) -> int:
                     if full_video is None:
                         print("   downloading full video (once, reused for all clips)...")
                         try:
+                            PROGRESS.set_phase("download", "downloading the full video (only needed once)")
                             full_video = download_full(args.url, Path(tmp) / "full", args)
+                            PROGRESS.start_clip(i, len(clips), reset_clock=True)
                         except yt_dlp.utils.DownloadError as e:
                             print(f"   ! download failed: {e}\n   aborting remaining clips", file=sys.stderr)
                             break
+                    PROGRESS.set_stage("cut", "cutting")
                     raw = cut_local(full_video, c, Path(tmp) / f"cut{i}", args)
                 work = Path(tmp) / f"work{i}"
                 work.mkdir(exist_ok=True)
@@ -488,6 +648,7 @@ def main(argv=None) -> int:
     if args.ai_titles and to_title:
         import aititles
         try:
+            PROGRESS.set_phase("titles", "writing titles with Claude")
             metas = aititles.generate(title, to_title, args.ai_model)
             for item, meta in zip(to_title, metas):
                 aititles.write_sidecar(item["file"], meta)
@@ -495,6 +656,7 @@ def main(argv=None) -> int:
         except Exception as e:
             print(f"   ! AI titles failed: {e}", file=sys.stderr)
 
+    PROGRESS.set_phase("done", "done")
     print(f"Done: {len(made)}/{len(clips)} clip(s) written.")
     return 0 if len(made) == len(clips) else 1
 

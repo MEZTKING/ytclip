@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,8 +35,8 @@ CLIP_LINE = re.compile(r"^(\S+)\t(\S+)\t(.*)$")
 def ytclip_cmd() -> list[str]:
     """Command prefix that runs the ytclip CLI (works from source and from the exe)."""
     if FROZEN:
-        return [sys.executable, "--ytclip-cli"]
-    return [sys.executable, "-u", str(HERE / "ytclip.py")]
+        return [sys.executable, "--ytclip-cli", "--progress"]
+    return [sys.executable, "-u", str(HERE / "ytclip.py"), "--progress"]
 FORMATS = {"mp4", "gif", "mp3"}
 
 jobs: dict[str, dict] = {}
@@ -53,6 +54,14 @@ def run_job(job_id: str, cmd: list[str]) -> None:
         job["proc"] = proc
     for line in proc.stdout:
         line = line.rstrip()
+        if line.startswith("@@progress "):
+            try:
+                prog = json.loads(line[11:])
+            except ValueError:
+                continue
+            with jobs_lock:
+                job["progress"] = prog
+            continue
         with jobs_lock:
             m = CLIP_LINE.match(line) if job["kind"] == "suggest" else None
             if m:
@@ -109,7 +118,8 @@ def auto_args(data: dict) -> list[str]:
 
 def launch(kind: str, job_id: str, cmd: list[str]) -> str:
     with jobs_lock:
-        jobs[job_id] = {"kind": kind, "status": "running", "log": [], "files": [], "suggestions": []}
+        jobs[job_id] = {"kind": kind, "status": "running", "log": [], "files": [], "suggestions": [],
+                        "progress": None, "started": time.time()}
     threading.Thread(target=run_job, args=(job_id, cmd), daemon=True).start()
     return job_id
 

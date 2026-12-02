@@ -34,7 +34,7 @@ def _model_path() -> Path:
     raise RuntimeError(f"face model {MODEL_NAME} not found")
 
 
-def detect_path(video: Path, sample_fps: float = 4.0, log=print):
+def detect_path(video: Path, sample_fps: float = 4.0, log=print, progress=None):
     """Return (src_w, src_h, fps, [(t, face_center_x or None, face_w)])."""
     import cv2
     cap = cv2.VideoCapture(str(video))
@@ -42,6 +42,7 @@ def detect_path(video: Path, sample_fps: float = 4.0, log=print):
         raise RuntimeError("cannot open video for face tracking")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     sw, sh = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     every = max(1, round(fps / sample_fps))
     scale = 640 / sw if sw > 640 else 1.0
     dw, dh = int(sw * scale), int(sh * scale)
@@ -58,6 +59,8 @@ def detect_path(video: Path, sample_fps: float = 4.0, log=print):
             break
         t = idx / fps
         idx += 1
+        if progress and n_frames:
+            progress(idx / n_frames, f"{t:.0f}s of {n_frames / fps:.0f}s")
         small = cv2.resize(frame, (dw, dh)) if scale != 1.0 else frame
         _, faces = det.detect(small)
         faces = [] if faces is None else [f for f in faces if f[3] >= dh * 0.05]
@@ -147,9 +150,9 @@ def write_sendcmd(path, out_file: Path, step: float = 1 / 15, target: str = "cro
     return path[0][1]
 
 
-def plan_crop(video: Path, work_dir: Path, log=print):
+def plan_crop(video: Path, work_dir: Path, log=print, progress=None):
     """Return an ffmpeg filter string for a face-following 9:16 crop, or None to use centre."""
-    sw, sh, fps, samples = detect_path(video, log=log)
+    sw, sh, fps, samples = detect_path(video, log=log, progress=progress)
     crop_w = int(min(sw, sh * 9 / 16)) // 2 * 2
     crop_h = int(min(sh, sw * 16 / 9)) // 2 * 2
     if crop_w >= sw:  # already vertical or narrower

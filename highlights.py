@@ -117,7 +117,9 @@ def from_heatmap(info: dict, count: int, length: float, skip_intro=None, log=pri
 
 # ---------------------------------------------------------------- audio
 def _download_audio(url: str, tmp: Path, ydl_opts: dict) -> Path:
-    opts = {**ydl_opts, "format": "bestaudio/best", "outtmpl": str(tmp / "audio.%(ext)s")}
+    # loudness analysis doesn't need quality: the smallest audio stream keeps long videos fast
+    opts = {**ydl_opts, "format": "worstaudio[abr>=32]/worstaudio/bestaudio/worst",
+            "outtmpl": str(tmp / "audio.%(ext)s")}
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.download([url])
     files = [f for f in tmp.glob("audio.*") if not f.name.endswith(".part")]
@@ -126,34 +128,61 @@ def _download_audio(url: str, tmp: Path, ydl_opts: dict) -> Path:
     return files[0]
 
 
-def loudness_series(path: Path, step: float = 0.5, rate: int = 4000) -> list[tuple[float, float]]:
-    """Decode audio to mono PCM with ffmpeg and return [(t, loudness_dB)] buckets."""
+def loudness_series(path: Path, step: float = 0.5, rate: int = 4000, total: float = 0,
+                    progress=None) -> list[tuple[float, float]]:
+    """Decode audio to mono PCM with ffmpeg and return [(t, loudness_dB)] buckets.
+    Reads in big chunks (a minute at a time) and uses numpy when available, so
+    multi-hour videos take seconds rather than minutes."""
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
                              "-ar", str(rate), "-f", "s16le", "-"], stdout=subprocess.PIPE)
-    per = int(rate * step)
+    per = int(rate * step)                # samples per bucket
+    chunk = per * 120                     # 60 s of audio per read
     out, t = [], 0.0
     while True:
-        buf = proc.stdout.read(per * 2)
+        buf = proc.stdout.read(chunk * 2)
         if len(buf) < 4:
             break
-        a = array("h")
-        a.frombytes(buf[: len(buf) // 2 * 2])
-        rms = math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
-        out.append((t, 20 * math.log10(rms + 1.0)))  # dB-ish, >= 0
-        t += step
+        buf = buf[: len(buf) // 2 * 2]
+        if np is not None:
+            a = np.frombuffer(buf, dtype=np.int16).astype(np.float64)
+            n = len(a) // per
+            if n:
+                rms = np.sqrt((a[: n * per].reshape(n, per) ** 2).mean(axis=1))
+                out += [(t + i * step, float(v)) for i, v in enumerate(20 * np.log10(rms + 1.0))]
+            rest = a[n * per:]
+            if len(rest):
+                out.append((t + n * step, float(20 * np.log10(np.sqrt((rest ** 2).mean()) + 1.0))))
+            t += len(a) / rate
+        else:
+            a = array("h")
+            a.frombytes(buf)
+            for i in range(0, len(a), per):
+                seg = a[i:i + per]
+                rms = math.sqrt(sum(x * x for x in seg) / len(seg))
+                out.append((t, 20 * math.log10(rms + 1.0)))  # dB-ish, >= 0
+                t += len(seg) / rate
+        if progress and total:
+            progress(0.5 + 0.5 * min(1.0, t / total), f"analysing audio: {t / 60:.0f} of {total / 60:.0f} min")
     proc.wait()
     return out
 
 
-def audio_energy(source: str | Path, ydl_opts: dict, log=print) -> list[tuple[float, float]]:
+def audio_energy(source: str | Path, ydl_opts: dict, log=print, total: float = 0,
+                 progress=None) -> list[tuple[float, float]]:
     """Normalised 0..1 'energy above typical level' per 0.5 s."""
     with tempfile.TemporaryDirectory(prefix="ytclip_audio_") as tmp:
         p = Path(source)
         if not p.is_file():
             _log("   downloading audio for analysis...", log)
+            if progress:  # first half of the bar: download (yt-dlp hooks report into it)
+                progress(0.0, "downloading audio")
             p = _download_audio(str(source), Path(tmp), ydl_opts)
         _log("   analysing audio...", log)
-        series = loudness_series(p)
+        series = loudness_series(p, total=total, progress=progress)
     if not series:
         return []
     base = sorted(v for _, v in series)[len(series) // 2]
@@ -247,7 +276,7 @@ def snap_to_quiet(series, start: float, end: float, total: float, reach: float =
 def suggest(source: str, info: dict, method: str = "auto", count: int = 5, length: float = 30,
             keywords: list[str] | None = None, ydl_opts: dict | None = None, lang: str = "en",
             skip_intro: float | None = None, snap: bool = True, words: list | None = None,
-            log=print) -> list[dict]:
+            log=print, progress=None) -> list[dict]:
     """Return a list of {start, end, name, score} suggestions."""
     ydl_opts = ydl_opts or {"quiet": True, "no_warnings": True, "noprogress": True}
     if method not in METHODS:
@@ -268,7 +297,7 @@ def suggest(source: str, info: dict, method: str = "auto", count: int = 5, lengt
     au = None
     if method == "auto":
         hm = heatmap_series(info)
-        au = audio_energy(source, ydl_opts, log)
+        au = audio_energy(source, ydl_opts, log, float(info.get("duration") or 0), progress)
         res = (from_blend(hm, au, info, count, length, skip_intro, log=log) if hm
                else from_audio(au, info, count, length, skip_intro if skip_intro is not None else 0, log))
         if not hm:
@@ -278,7 +307,7 @@ def suggest(source: str, info: dict, method: str = "auto", count: int = 5, lengt
         if not res:
             raise RuntimeError("this video has no 'Most replayed' data; try auto, audio or keywords")
     elif method == "audio":
-        au = audio_energy(source, ydl_opts, log)
+        au = audio_energy(source, ydl_opts, log, float(info.get("duration") or 0), progress)
         res = from_audio(au, info, count, length, skip_intro if skip_intro is not None else 0, log)
     elif method == "keywords":
         _log("   fetching captions...", log)
