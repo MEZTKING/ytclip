@@ -27,7 +27,7 @@
   section { background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
             padding: 16px; margin-bottom: 16px; }
   input, select, button { font: inherit; color: inherit; }
-  input[type=text], input[type=number], select {
+  input[type=text], input[type=number], input[type=password], select {
     background: var(--input); border: 1px solid var(--border); border-radius: 8px;
     padding: 8px 10px; min-width: 0; }
   input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -70,6 +70,16 @@
   a { color: var(--accent); }
   .status-ok { color: var(--ok); }
   [hidden] { display: none !important; }
+  .group { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; }
+  .group h3 { font-size: 13px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .pill { font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  input[type=color] { width: 100%; height: 38px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--input); }
+  .clipmeta { padding: 8px 10px; border-top: 1px solid var(--border); font-size: 13px; display: grid; gap: 4px; }
+  .clipmeta .t { font-weight: 600; }
+  .clipmeta .tags { color: var(--accent); }
+  .clipmeta button { justify-self: start; margin-top: 4px; }
+  footer { color: var(--muted); font-size: 13px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
   .tabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   textarea { font: inherit; color: inherit; background: var(--input); border: 1px solid var(--border);
@@ -116,6 +126,8 @@
       </label>
       <label>How many clips <input id="aCount" type="number" min="1" max="50" value="5"></label>
       <label>Clip length (sec) <input id="aLength" type="number" min="3" max="600" value="30"></label>
+      <label>Skip intro (sec) <input id="aSkipIntro" type="text" placeholder="auto"></label>
+      <label class="check"><input id="aSnap" type="checkbox" checked> Start/end at pauses in speech</label>
       <label class="kw">Keywords (comma-separated) <input id="aKeywords" type="text" placeholder="goal, penalty"></label>
       <label class="kw">Caption language <input id="aLang" type="text" value="en" maxlength="10"></label>
     </div>
@@ -161,9 +173,47 @@
       <label>Use login cookies from
         <select id="cookies"><option value="">(none)</option><option>chrome</option><option>edge</option><option>firefox</option><option>brave</option><option>opera</option></select>
       </label>
-      <label class="check"><input id="vertical" type="checkbox"> Vertical 9:16 (Shorts)</label>
       <label class="check"><input id="mute" type="checkbox"> Mute audio</label>
       <label class="check"><input id="fullDownload" type="checkbox"> Download full video first</label>
+    </div>
+
+    <div class="group">
+      <h3>Vertical 9:16 (Shorts / TikTok / Reels) <span id="faceStatus" class="pill"></span></h3>
+      <div class="opts">
+        <label class="check"><input id="vertical" type="checkbox"> Make vertical</label>
+        <label class="vopt">Framing
+          <select id="verticalMode"><option value="face">Follow the speaker's face</option><option value="center">Fixed centre</option></select>
+        </label>
+      </div>
+    </div>
+
+    <div class="group">
+      <h3>Captions <span id="capStatus" class="pill"></span></h3>
+      <div class="opts">
+        <label class="check"><input id="captions" type="checkbox"> Burn in captions</label>
+        <label class="copt">Style
+          <select id="capStyle"><option value="bold">Bold, word-by-word highlight</option><option value="clean">Clean subtitles</option></select>
+        </label>
+        <label class="copt">Words on screen <input id="capWords" type="number" min="1" max="8" value="3"></label>
+        <label class="copt">Position
+          <select id="capPos"><option value="bottom">Lower third</option><option value="center">Centre</option><option value="top">Top</option></select>
+        </label>
+        <label class="copt">Highlight colour <input id="capColor" type="color" value="#ffe600"></label>
+        <label class="copt">Language <input id="capLang" type="text" value="en" maxlength="10"></label>
+      </div>
+    </div>
+
+    <div class="group">
+      <h3>AI titles &amp; hashtags (Claude) <span id="aiStatus" class="pill"></span></h3>
+      <div class="opts">
+        <label class="check" style="grid-column:1/-1"><input id="aiTitles" type="checkbox"> Write a title, hook, description and hashtags for each clip</label>
+      </div>
+      <div class="row" style="margin-top:10px" id="keyRow">
+        <input id="apiKey" class="grow" type="password" placeholder="Anthropic API key (sk-ant-…)" autocomplete="off">
+        <button id="saveKey" type="button">Save key</button>
+        <button id="clearKey" type="button" hidden>Remove saved key</button>
+      </div>
+      <p class="hint" id="aiHint"></p>
     </div>
     <div class="row" style="margin-top:16px">
       <button class="primary" id="go" type="button">✂ Make clips</button>
@@ -175,6 +225,11 @@
     <pre id="log" hidden></pre>
     <div id="results" class="results"></div>
   </section>
+  <footer>
+    <span>Downloader: yt-dlp <strong id="ytdlpVer">…</strong></span>
+    <button id="updateBtn" type="button" class="small">Check for updates</button>
+    <span id="updateStatus"></span>
+  </footer>
 </main>
 
 <script>
@@ -219,7 +274,7 @@ $("urlForm").addEventListener("submit", async (e) => {
   showError($("urlError"), "");
   $("loadBtn").disabled = true; $("loadBtn").textContent = "Loading…";
   try {
-    const r = await fetch("/api/info", { method: "POST", body: JSON.stringify({ url }) });
+    const r = await fetch("/api/info", { method: "POST", headers: { "X-Ytclip": "1" }, body: JSON.stringify({ url }) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "failed to load video");
     video = d;
@@ -281,7 +336,8 @@ addClip();
 
 // ---------- options (remembered between visits)
 const OPT_IDS = ["format", "height", "speed", "padding", "vertical", "mute", "fullDownload", "cookies",
-                 "aMethod", "aCount", "aLength", "aKeywords", "aLang", "autoOnPaste"];
+                 "aMethod", "aCount", "aLength", "aKeywords", "aLang", "autoOnPaste", "aSkipIntro", "aSnap",
+                 "verticalMode", "captions", "capStyle", "capWords", "capPos", "capColor", "capLang", "aiTitles"];
 function saveOpts() {
   const o = {}; OPT_IDS.forEach(id => { const e = $(id); o[id] = e.type === "checkbox" ? e.checked : e.value; });
   try { localStorage.setItem("ytclip-opts", JSON.stringify(o)); } catch (e) {}
@@ -306,14 +362,60 @@ function syncMethod() {
 $("aMethod").addEventListener("change", syncMethod); syncMethod();
 
 function autoSettings() {
+  const skip = $("aSkipIntro").value.trim();
   return { method: $("aMethod").value, count: +$("aCount").value || 5, length: +$("aLength").value || 30,
-           keywords: $("aKeywords").value, lang: $("aLang").value || "en" };
+           keywords: $("aKeywords").value, lang: $("aLang").value || "en",
+           snap: $("aSnap").checked, skip_intro: skip && !isNaN(skip) ? +skip : "auto" };
 }
 function clipOptions() {
   return { format: $("format").value, height: +$("height").value, speed: +$("speed").value,
            padding: +$("padding").value || 0, vertical: $("vertical").checked, mute: $("mute").checked,
+           vertical_mode: $("verticalMode").value,
+           captions: { enabled: $("captions").checked, style: $("capStyle").value, words: +$("capWords").value || 3,
+                       position: $("capPos").value, color: $("capColor").value, lang: $("capLang").value || "en" },
+           ai_titles: $("aiTitles").checked,
            full_download: $("fullDownload").checked, cookies_browser: $("cookies").value };
 }
+function syncGroups() {
+  document.querySelectorAll(".vopt").forEach(e => e.hidden = !$("vertical").checked);
+  document.querySelectorAll(".copt").forEach(e => e.hidden = !$("captions").checked);
+}
+["vertical", "captions"].forEach(id => $(id).addEventListener("change", syncGroups)); syncGroups();
+
+// ---------- settings: capabilities, API key, yt-dlp version
+let config = null;
+function applyConfig(c) {
+  config = c;
+  $("folderBtn").title = "Clips are saved in " + c.output_dir;
+  $("ytdlpVer").textContent = c.ytdlp_version;
+  const pill = (el, ok, yes, no) => { el.textContent = ok ? yes : no; el.className = "pill" + (ok ? " ok" : ""); };
+  pill($("faceStatus"), c.face_tracking, "face tracking ready", "centre crop only");
+  pill($("capStatus"), true, c.whisper ? "YouTube captions + Whisper" : "uses YouTube captions", "");
+  pill($("aiStatus"), c.ai.available, "ready", "needs API key");
+  $("clearKey").hidden = !c.ai.has_key || c.ai.key_from_env;
+  $("keyRow").hidden = c.ai.key_from_env;
+  $("aiHint").textContent = c.ai.available
+    ? `Uses ${c.ai.model}. Each clip gets a .txt file with its title, hook, description and hashtags. A run costs a few cents.`
+    : (c.ai.reason.includes("API key")
+        ? "Create a key at console.anthropic.com → API keys. It is stored only on this computer."
+        : c.ai.reason);
+}
+fetch("/api/config").then(r => r.json()).then(applyConfig);
+$("saveKey").onclick = async () => {
+  try { applyConfig(await api("/api/settings", { anthropic_api_key: $("apiKey").value })); $("apiKey").value = ""; }
+  catch (e) { $("aiHint").textContent = e.message; }
+};
+$("clearKey").onclick = async () => applyConfig(await api("/api/settings", { anthropic_api_key: "" }));
+$("updateBtn").onclick = async () => {
+  $("updateBtn").disabled = true; $("updateStatus").textContent = "Checking…";
+  try {
+    const r = await api("/api/update");
+    applyConfig(r.config);
+    $("updateStatus").textContent = r.error ? "Couldn't check: " + r.error.slice(0, 80)
+      : r.updated ? `Updated to ${r["yt-dlp"]} ✓` : "Already up to date ✓";
+  } catch (e) { $("updateStatus").textContent = e.message; }
+  finally { $("updateBtn").disabled = false; }
+};
 
 // ---------- jobs
 let currentJob = null, busy = false;
@@ -323,7 +425,7 @@ function setBusy(on) {
   $("cancelBtn").hidden = !on;
 }
 async function api(path, body) {
-  const r = await fetch(path, { method: "POST", body: JSON.stringify(body || {}) });
+  const r = await fetch(path, { method: "POST", headers: { "X-Ytclip": "1" }, body: JSON.stringify(body || {}) });
   const d = await r.json();
   if (!r.ok) throw new Error(d.error || "request failed");
   return d;
@@ -358,7 +460,7 @@ async function runClip(body) {
   const d = await waitJob(job, $("jobStatus"));
   lastJob = job;
   $("jobStatus").innerHTML = clipStatusText(d);
-  renderResults(job, d.files);
+  renderResults(job, d.files, d.meta || {});
   return d;
 }
 
@@ -453,7 +555,7 @@ $("batchBtn").onclick = async () => {
   setBusy(false);
 };
 
-function renderResults(job, files) {
+function renderResults(job, files, meta = {}) {
   const box = $("results");
   box.innerHTML = "";
   files.forEach(f => {
@@ -471,10 +573,20 @@ function renderResults(job, files) {
     const a = document.createElement("a"); a.href = src + "?dl=1"; a.textContent = "Download";
     bar.append(name, a);
     card.append(media, bar);
+    const m = meta[f];
+    if (m) {
+      const box = document.createElement("div"); box.className = "clipmeta";
+      const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; box.appendChild(d); };
+      add("t", m.title); add("muted", "Hook: " + m.hook); add("", m.description); add("tags", m.hashtags.join(" "));
+      const copy = document.createElement("button"); copy.type = "button"; copy.className = "small"; copy.textContent = "Copy title + description";
+      copy.onclick = () => navigator.clipboard.writeText(`${m.title}\n\n${m.description}\n\n${m.hashtags.join(" ")}`)
+        .then(() => { copy.textContent = "Copied ✓"; setTimeout(() => copy.textContent = "Copy title + description", 1500); });
+      box.appendChild(copy);
+      card.appendChild(box);
+    }
     box.appendChild(card);
   });
 }
-fetch("/api/config").then(r => r.json()).then(c => { $("folderBtn").title = "Clips are saved in " + c.output_dir; });
 </script>
 </body>
 </html>

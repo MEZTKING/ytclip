@@ -2,10 +2,14 @@
 
 Cut clips from YouTube videos automatically or by hand. It also works with any site yt-dlp supports and with local video files.
 
-- **Automatic:** finds the best moments using YouTube's "Most replayed" data, audio loudness, spoken keywords (from captions) or chapters, then clips them. You can run it on one video, as soon as you paste a link, or on a batch of links.
+- **Automatic:** finds the best moments by blending YouTube's "Most replayed" data with audio energy. It can also clip spoken keywords (from captions) or chapters. Clip edges snap to pauses in speech, so nobody gets cut off mid-word, and the misleading "everyone rewatches 0:00" spike is ignored. Run it on one video, as soon as you paste a link, or on a batch of links.
+- **Ready-to-post Shorts:**
+  - Vertical 9:16 crops that **follow the speaker's face**, with smooth pans and clean jumps at scene cuts.
+  - **Word-by-word captions** burned in, TikTok style.
+  - **AI-written titles, hooks, descriptions and hashtags** from Claude.
 - **Manual control:** review and edit every suggested clip, set times from the player, add your own clips, preview ranges.
-- **Options:** MP4, GIF or MP3; vertical 9:16 for Shorts, TikTok and Reels; speed; padding; quality; mute; login cookies for age-restricted videos.
-- **Fast:** downloads only the parts it needs where possible.
+- **Options:** MP4, GIF or MP3; speed; padding; quality; mute; login cookies for age-restricted videos.
+- **Stays working:** YouTube changes often, so the app updates its downloader (yt-dlp) by itself from PyPI. Each download is checksum-verified.
 
 ## Windows app (exe)
 
@@ -35,6 +39,18 @@ python app.py                       # web UI, opens your browser
 
 Your settings are remembered between visits.
 
+## Captions, face tracking and AI titles
+
+- **Captions** use the video's YouTube captions, which have per-word timing. For local files or videos without captions, install the optional local transcriber and they're generated on your computer:
+
+  ```bash
+  pip install faster-whisper
+  ```
+
+  This works when running from source; the exe doesn't include it.
+- **Face tracking** uses OpenCV with the YuNet face detector (`models/`, MIT licence). If no face is found, it falls back to a centre crop.
+- **AI titles** need an Anthropic API key from console.anthropic.com. Paste it in the web UI, where it's stored only on your computer, or set `ANTHROPIC_API_KEY`. All clips from a run go in one request to `claude-opus-5-5`, and the results are saved next to each clip as `.txt` and `.json`.
+
 ## Command line
 
 ```bash
@@ -47,6 +63,9 @@ python ytclip.py URL --auto 5 --list-only > clips.txt   # review/edit, then:
 python ytclip.py URL --clips clips.txt -o clips/
 python ytclip.py URL --chapter "intro" -f gif
 python ytclip.py URL --info                          # title, duration, chapters
+python ytclip.py URL --auto 3 --vertical --captions --ai-titles   # ready-to-post Shorts
+python ytclip.py URL 2:10 2:40 --vertical --vertical-mode center  # fixed centre crop
+python ytclip.py --update                            # update yt-dlp now
 ```
 
 Time formats: `83`, `1:23`, `1:02:03.5`, `1m23s`. The end time can be `+SECONDS`. Run `python ytclip.py --help` for every option.
@@ -64,5 +83,11 @@ The GitHub Actions workflow (`.github/workflows/build-windows.yml`) builds it on
 pip install -r requirements.txt pyinstaller
 pyinstaller ytclip.spec
 ```
+
+The workflow also rebuilds weekly, so a fresh exe always ships with a current yt-dlp.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The bundled YuNet face model is from [opencv_zoo](https://github.com/opencv/opencv_zoo) (MIT).
 
 Only clip videos you have the right to use, and respect YouTube's Terms of Service.

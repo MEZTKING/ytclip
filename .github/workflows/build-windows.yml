@@ -7,6 +7,8 @@ on:
   pull_request:
   release:
     types: [published]
+  schedule:
+    - cron: "17 3 * * 1"   # weekly rebuild so the bundled yt-dlp stays current
   workflow_dispatch:
 
 permissions:
@@ -41,19 +43,35 @@ jobs:
       - name: Build with PyInstaller
         run: pyinstaller ytclip.spec --noconfirm
 
-      - name: Smoke test (exe auto-clips a generated video with bundled ffmpeg)
+      - name: Smoke tests (packaged exe on Windows)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $ff = "dist/ytclip/_internal/bin/ffmpeg.exe"
-          if (-not (Test-Path $ff)) { throw "ffmpeg not bundled" }
-          if (-not (Test-Path "dist/ytclip/_internal/bin/deno.exe")) { throw "deno not bundled" }
-          & $ff -v error -f lavfi -i testsrc2=size=640x360:rate=25:duration=30 -f lavfi -i "sine=f=300:duration=30,volume='if(between(t,10,16),1.0,0.05)':eval=frame" -c:v libx264 -c:a aac -shortest test.mp4
-          dist/ytclip/ytclip.exe --ytclip-cli test.mp4 --auto 1 --method audio --length 6 --vertical -o smoke
+          foreach ($f in @($ff, "dist/ytclip/_internal/bin/deno.exe", "dist/ytclip/_internal/models/face_detection_yunet_2023mar.onnx")) {
+            if (-not (Test-Path $f)) { throw "$f not bundled" }
+          }
+          dist/ytclip/ytclip.exe --ytclip-cli --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+
+          # 1) auto mode (audio) + vertical crop with face tracking (OpenCV + model must load)
+          & $ff -v error -f lavfi -i testsrc2=size=1280x720:rate=25:duration=30 -f lavfi -i "sine=f=300:duration=30,volume='if(between(t,10,16),1.0,0.05)':eval=frame" -c:v libx264 -c:a aac -shortest test.mp4
+          $log = dist/ytclip/ytclip.exe --ytclip-cli test.mp4 --auto 1 --method audio --length 6 --vertical -o smoke 2>&1 | Out-String
+          Write-Host $log
           if ($LASTEXITCODE -ne 0) { throw "exe exited with $LASTEXITCODE" }
+          if ($log -notmatch "face tracking:") { throw "face tracking did not run" }
           $out = Get-ChildItem smoke -Filter *.mp4
           if ($out.Count -ne 1) { throw "expected 1 clip, got $($out.Count)" }
-          Write-Host "OK: $($out.Name) $($out.Length) bytes"
+
+          # 2) burned-in captions: the bundled ffmpeg must render ASS subtitles with a Windows font
+          python -c "import captions; ws=[captions.Word(i*0.5, i*0.5+0.4, w) for i, w in enumerate('this is a caption test for windows'.split())]; open('t.ass','w').write(captions.build_ass(ws, 0, 5, 1280, 720))"
+          & $ff -v error -y -i test.mp4 -t 4 -vf subtitles=t.ass -c:a copy captioned.mp4
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path captioned.mp4)) { throw "caption burn failed" }
+
+          # 3) yt-dlp self-update check talks to PyPI
+          dist/ytclip/ytclip.exe --ytclip-cli --update
+          if ($LASTEXITCODE -ne 0) { throw "--update failed" }
+          Write-Host "OK"
 
       - name: Package
         shell: pwsh
@@ -65,6 +83,7 @@ jobs:
         with:
           name: ytclip-windows-x64
           path: ytclip-windows-x64.zip
+          retention-days: 30
 
       - name: Publish release
         if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')

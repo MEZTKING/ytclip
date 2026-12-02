@@ -65,6 +65,14 @@ def run_job(job_id: str, cmd: list[str]) -> None:
         job.pop("proc", None)
         job["files"] = sorted(f.name for f in out_dir.iterdir()
                               if f.suffix.lower() in (".mp4", ".gif", ".mp3")) if out_dir.exists() else []
+        job["meta"] = {}
+        for f in job["files"]:  # AI titles saved next to each clip
+            side = out_dir / (Path(f).stem + ".json")
+            if side.exists():
+                try:
+                    job["meta"][f] = json.loads(side.read_text(encoding="utf-8"))
+                except ValueError:
+                    pass
         if job.get("cancelled"):
             job["status"] = "cancelled"
         elif job["kind"] == "suggest":
@@ -87,6 +95,10 @@ def auto_args(data: dict) -> list[str]:
         raise ValueError("bad auto method")
     args = ["--auto", str(max(1, min(50, int(a.get("count", 5))))), "--method", method,
             "--length", str(max(3.0, min(600.0, float(a.get("length", 30)))))]
+    if a.get("skip_intro") not in (None, "", "auto"):
+        args += ["--skip-intro", str(max(0.0, float(a["skip_intro"])))]
+    if a.get("snap") is False:
+        args.append("--no-snap")
     if method == "keywords":
         kw = str(a.get("keywords", "")).strip()
         if not kw:
@@ -139,7 +151,21 @@ def start_job(data: dict) -> str:
            "--speed", str(float(data.get("speed", 1.0))),
            "--padding", str(float(data.get("padding", 0)))]
     if data.get("vertical"):
-        cmd.append("--vertical")
+        cmd += ["--vertical", "--vertical-mode", "center" if data.get("vertical_mode") == "center" else "face"]
+    cap = data.get("captions") or {}
+    if cap.get("enabled"):
+        style = cap.get("style") if cap.get("style") in ("bold", "clean") else "bold"
+        pos = cap.get("position") if cap.get("position") in ("bottom", "center", "top") else "bottom"
+        color = cap.get("color", "#FFE600")
+        if not re.fullmatch(r"#?[0-9a-fA-F]{6}", str(color)):
+            color = "#FFE600"
+        cmd += ["--captions", "--caption-style", style, "--caption-position", pos, "--caption-color", color,
+                "--caption-words", str(max(1, min(8, int(cap.get("words", 3)))))]
+        lang = re.sub(r"[^\w-]", "", str(cap.get("lang", "en"))) or "en"
+        if not data.get("auto") or (data.get("auto") or {}).get("method") != "keywords":
+            cmd += ["--lang", lang]
+    if data.get("ai_titles"):
+        cmd.append("--ai-titles")
     if data.get("mute"):
         cmd.append("--mute")
     if data.get("full_download"):
@@ -201,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = unquote(self.path.split("?", 1)[0])
         if path == "/api/config":
-            return self.send_json({"output_dir": str(JOBS_DIR), "can_open": True})
+            return self.send_json(app_config())
         if path == "/":
             body = INDEX_HTML.read_bytes()
             self.send_response(HTTPStatus.OK)
@@ -265,6 +291,10 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
     def do_POST(self):
+        # Browsers can't add this header cross-site without a CORS preflight (which we never
+        # approve), so other websites can't drive this local server.
+        if self.headers.get("X-Ytclip") != "1":
+            return self.send_json({"error": "missing X-Ytclip header"}, HTTPStatus.FORBIDDEN)
         try:
             data = self.read_json()
             if self.path == "/api/info":
@@ -283,6 +313,18 @@ class Handler(BaseHTTPRequestHandler):
                         job["cancelled"] = True
                         job["proc"].terminate()
                 self.send_json({"ok": True})
+            elif self.path == "/api/settings":
+                import aititles
+                if "anthropic_api_key" in data:
+                    key = str(data["anthropic_api_key"] or "").strip()
+                    if key and not re.fullmatch(r"[\w-]{20,300}", key):
+                        raise ValueError("that doesn't look like an Anthropic API key")
+                    aititles.save_config(anthropic_api_key=key)
+                self.send_json(app_config())
+            elif self.path == "/api/update":
+                import updater
+                r = updater.update(force=True, log=lambda m: None)
+                self.send_json({**r, "config": app_config()})
             elif self.path == "/api/open-folder":
                 job = str(data.get("job", ""))
                 folder = JOBS_DIR / job if re.fullmatch(r"[0-9a-f]{12}", job) else JOBS_DIR
@@ -296,6 +338,22 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # yt-dlp errors etc.
             msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
             self.send_json({"error": msg}, HTTPStatus.BAD_GATEWAY)
+
+
+def app_config() -> dict:
+    import aititles
+    import captions
+    import facetrack
+    import updater
+    ai_ok, ai_why = aititles.available()
+    return {
+        "output_dir": str(JOBS_DIR),
+        "ytdlp_version": updater.current_version("yt-dlp"),
+        "ai": {"available": ai_ok, "reason": ai_why, "has_key": bool(aititles.api_key()),
+               "key_from_env": bool(os.environ.get("ANTHROPIC_API_KEY")), "model": aititles.DEFAULT_MODEL},
+        "face_tracking": facetrack.available(),
+        "whisper": captions.whisper_available(),
+    }
 
 
 def open_path(p: Path) -> None:

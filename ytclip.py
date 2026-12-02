@@ -13,6 +13,7 @@ Examples:
   ytclip.py "https://youtu.be/VIDEO" --auto 5      # find & clip the 5 best moments
   ytclip.py "https://youtu.be/VIDEO" --auto 10 --method keywords --keywords "goal,penalty"
   ytclip.py "https://youtu.be/VIDEO" --auto 5 --list-only > clips.txt   # review, edit, then --clips
+  ytclip.py "https://youtu.be/VIDEO" --auto 3 --vertical --captions --ai-titles   # ready-to-post Shorts
 
 clips.txt format (one clip per line, '#' comments allowed):
   0:30   0:45   intro
@@ -20,6 +21,8 @@ clips.txt format (one clip per line, '#' comments allowed):
   1:02:00 +20   ending          (+N = duration in seconds)
 """
 from __future__ import annotations
+
+__version__ = "1.1.0"
 
 import argparse
 import re
@@ -171,19 +174,68 @@ def cut_local(src: Path, clip: Clip, dest: Path, args) -> Path:
 
 
 # ---------------------------------------------------------------- ffmpeg
-def ffmpeg(*a: str, verbose: bool = False) -> None:
+def ffmpeg(*a: str, verbose: bool = False, cwd: Path | None = None) -> None:
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "info" if verbose else "error", *a]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, cwd=cwd)
 
 
-def finish(src: Path, out: Path, args) -> None:
-    """Convert the downloaded section to the requested output."""
+def probe_size(path: Path) -> tuple[int, int]:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True).stdout.strip().split(",")
+    try:
+        return int(out[0]), int(out[1])
+    except (ValueError, IndexError):
+        return 1920, 1080
+
+
+def finish(src: Path, out: Path, args, clip: "Clip | None" = None, words=None,
+           work: Path | None = None) -> list | None:
+    """Convert the downloaded section to the requested output.
+    Returns the words used for captions (relative to the clip), if any."""
     v = args.verbose
+    src, out = src.resolve(), out.resolve()
+    work = (work or src.parent).resolve()
     vf = []
-    if args.vertical:
-        # center-crop to 9:16, then scale to 1080x1920 (or smaller if source is small)
-        vf.append("crop='min(iw,ih*9/16)':'min(ih,iw*16/9)'")
+    used_words = None
+    out_w, out_h = probe_size(src) if args.format != "mp3" else (0, 0)
+    if args.vertical and args.format != "mp3":
+        face = None
+        if getattr(args, "vertical_mode", "face") == "face":
+            import facetrack
+            if facetrack.available():
+                try:
+                    face = facetrack.plan_crop(src, work)
+                except Exception as e:
+                    print(f"   face tracking failed ({e}); using centre crop")
+            else:
+                print("   (face tracking needs opencv-python-headless; using centre crop)")
+        # face-following crop, or a centre crop, to 9:16; then scale to <=1080x1920
+        vf.append(face or "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)'")
         vf.append("scale=-2:'min(1920,ih)'")
+        out_w, out_h = 1080, 1920
+    if getattr(args, "captions", False) and args.format != "mp3":
+        import captions
+        rel = None
+        if words and clip is not None:
+            rel = [captions.Word(w.start - clip.start, w.end - clip.start, w.text)
+                   for w in captions.words_between(words, clip.start, clip.end)]
+        if not rel and args.caption_source in ("auto", "whisper") and captions.whisper_available():
+            try:
+                rel = captions.transcribe(src, args.whisper_model, None)
+            except Exception as e:
+                print(f"   whisper failed: {e}")
+        if rel:
+            dur = (clip.end - clip.start) if clip else max(w.end for w in rel)
+            ass = captions.build_ass(rel, 0.0, dur, out_w, out_h, args.caption_style,
+                                     args.caption_words, args.caption_position, args.caption_color)
+            if ass:
+                (work / "captions.ass").write_text(ass, encoding="utf-8")
+                vf.append("subtitles=captions.ass")  # relative: ffmpeg runs with cwd=work
+                used_words = rel
+        else:
+            print("   no captions available for this clip"
+                  + ("" if captions.whisper_available() else " (install faster-whisper to transcribe locally)"))
     if args.speed != 1.0:
         vf.append(f"setpts=PTS/{args.speed}")
 
@@ -196,16 +248,17 @@ def finish(src: Path, out: Path, args) -> None:
         chain = ",".join(vf + [f"fps={fps}", f"scale={w}:-1:flags=lanczos",
                                "split[a][b]", "[a]palettegen=stats_mode=diff[p]",
                                "[b][p]paletteuse=dither=bayer:bayer_scale=4"])
-        ffmpeg("-i", str(src), "-filter_complex", chain, "-loop", "0", str(out), verbose=v)
+        ffmpeg("-i", str(src), "-filter_complex", chain, "-loop", "0", str(out), verbose=v, cwd=work)
     else:  # mp4
         if not vf and args.speed == 1.0 and not args.mute:
             shutil.move(str(src), out)  # already a clean mp4 clip
-            return
+            return used_words
         a_args = ["-an"] if args.mute else (
             ["-af", f"atempo={args.speed}"] if args.speed != 1.0 else []) + ["-c:a", "aac", "-b:a", "160k"]
         ffmpeg("-i", str(src), *(["-vf", ",".join(vf)] if vf else []),
                "-c:v", "libx264", "-preset", "medium", "-crf", str(args.crf),
-               "-pix_fmt", "yuv420p", *a_args, "-movflags", "+faststart", str(out), verbose=v)
+               "-pix_fmt", "yuv420p", *a_args, "-movflags", "+faststart", str(out), verbose=v, cwd=work)
+    return used_words
 
 
 # ---------------------------------------------------------------- main
@@ -213,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ytclip", description="Cut clips from YouTube videos.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
                                 epilog=__doc__.split("Examples:", 1)[1])
-    p.add_argument("url", help="YouTube URL (or any yt-dlp supported site, or a local video file)")
+    p.add_argument("url", nargs="?", help="YouTube URL (or any yt-dlp supported site, or a local video file)")
     p.add_argument("start", nargs="?", help="start time (e.g. 1:23, 83, 1m23s)")
     p.add_argument("end", nargs="?", help="end time, or +SECONDS for a duration")
     p.add_argument("-d", "--duration", type=float, help="clip length in seconds (instead of END)")
@@ -224,7 +277,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--name", help="output name for a single clip (no extension)")
     p.add_argument("-f", "--format", choices=["mp4", "gif", "mp3"], default="mp4")
     p.add_argument("--height", type=int, default=1080, help="max video height (default 1080)")
-    p.add_argument("--vertical", action="store_true", help="center-crop to 9:16 for Shorts/TikTok/Reels")
+    p.add_argument("--vertical", action="store_true", help="crop to 9:16 for Shorts/TikTok/Reels")
+    p.add_argument("--vertical-mode", choices=["face", "center"], default="face",
+                   help="face = follow the speaker's face (default), center = fixed centre crop")
     p.add_argument("--speed", type=float, default=1.0, help="playback speed, 0.5-2.0")
     p.add_argument("--mute", action="store_true", help="drop audio (mp4 only)")
     p.add_argument("--crf", type=int, default=20, help="x264 quality when re-encoding (lower=better)")
@@ -234,24 +289,58 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--full-download", action="store_true",
                    help="skip section downloading; fetch whole video once and cut locally "
                         "(more reliable, faster for many clips from one video)")
+    c = p.add_argument_group("captions")
+    c.add_argument("--captions", action="store_true", help="burn word-by-word captions into the video")
+    c.add_argument("--caption-style", choices=["bold", "clean"], default="bold",
+                   help="bold = big words with the spoken word highlighted; clean = plain subtitles")
+    c.add_argument("--caption-words", type=int, default=3, help="max words on screen at once")
+    c.add_argument("--caption-position", choices=["bottom", "center", "top"], default="bottom")
+    c.add_argument("--caption-color", default="#FFE600", help="highlight colour (hex)")
+    c.add_argument("--caption-source", choices=["auto", "youtube", "whisper"], default="auto",
+                   help="auto = YouTube captions, else local Whisper if installed")
+    c.add_argument("--whisper-model", default="small", help="faster-whisper model size")
+
+    a = p.add_argument_group("AI titles (Claude)")
+    a.add_argument("--ai-titles", action="store_true",
+                   help="write a title, hook, description and hashtags for each clip (needs ANTHROPIC_API_KEY)")
+    a.add_argument("--ai-model", default=None, help="Claude model id (default claude-opus-5-5)")
+
     g = p.add_argument_group("automatic mode")
     g.add_argument("--auto", type=int, metavar="N", help="automatically find up to N highlights and clip them")
     g.add_argument("--method", choices=["auto", "heatmap", "audio", "keywords", "chapters"], default="auto",
-                   help="auto = 'Most replayed' data if available, else audio loudness")
+                   help="auto = 'Most replayed' blended with audio energy (audio only if no replay data)")
     g.add_argument("--length", type=float, default=30, help="length of auto clips in seconds (default 30)")
     g.add_argument("--keywords", help="comma-separated words/phrases for --method keywords")
-    g.add_argument("--lang", default="en", help="caption language for --method keywords")
+    g.add_argument("--lang", default="en", help="caption language (keywords, captions, snapping)")
+    g.add_argument("--skip-intro", type=float, default=None,
+                   help="seconds at the start to avoid (default: automatic, ~4%% of the video, max 20 s)")
+    g.add_argument("--no-snap", action="store_true",
+                   help="don't move clip edges to pauses in speech / quiet moments")
     g.add_argument("--list-only", action="store_true",
                    help="only print the found clips (clips-file format) so you can edit them; don't download")
     p.add_argument("--info", action="store_true", help="print video info and chapters, then exit")
     p.add_argument("--cookies", help="cookies.txt for age-restricted/members videos")
     p.add_argument("--cookies-from-browser", metavar="BROWSER", help="e.g. chrome, firefox")
+    p.add_argument("--update", action="store_true", help="update yt-dlp to the latest version and exit")
+    p.add_argument("--version", action="store_true", help="show the yt-dlp version in use and exit")
     p.add_argument("-v", "--verbose", action="store_true")
     return p
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.update:
+        import updater
+        r = updater.update(force=True)
+        print(f"yt-dlp {r['yt-dlp']}" + (" (updated)" if r["updated"] else " (already latest)")
+              + (f" - check failed: {r['error']}" if r["error"] else ""))
+        return 0
+    if args.version:
+        print(f"ytclip {__version__}\nyt-dlp {yt_dlp.version.__version__} ({Path(yt_dlp.__file__).parent})")
+        return 0
+    if not args.url:
+        parser.error("a video URL or file is required")
     if shutil.which("ffmpeg") is None:
         sys.exit("ffmpeg is required and was not found on PATH")
     if not 0.5 <= args.speed <= 2.0:
@@ -264,7 +353,7 @@ def main(argv=None) -> int:
         info = {"title": local.stem, "duration": float(dur or 0), "channel": "(local file)"}
     else:
         local = None
-        print("Fetching video info...")
+        print("Fetching video info...", file=sys.stderr if args.list_only else sys.stdout)
         info = get_info(args.url, args)
     title, total = info.get("title", "video"), info.get("duration") or 0
     chapters = info.get("chapters") or []
@@ -276,6 +365,25 @@ def main(argv=None) -> int:
         if not chapters:
             print("  (no chapters)")
         return 0
+
+    # Captions (word timings) are fetched once and shared by snapping, burned-in captions
+    # and AI titles.
+    words_cache: list | None = None
+    out_stream = sys.stderr if args.list_only else sys.stdout  # keep --list-only stdout clean
+
+    def get_words():
+        nonlocal words_cache
+        if words_cache is None:
+            words_cache = []
+            if local is None and args.caption_source != "whisper":
+                import captions
+                try:
+                    words_cache = captions.fetch_words(args.url, info, args.lang, base_opts(args))
+                    if words_cache:
+                        print(f"   loaded captions ({len(words_cache)} words)", file=out_stream)
+                except Exception as e:
+                    print(f"   (captions unavailable: {str(e)[:150]})", file=out_stream)
+        return words_cache
 
     # Collect clips
     clips: list[Clip] = []
@@ -298,7 +406,10 @@ def main(argv=None) -> int:
         log = (lambda m: print(m, file=sys.stderr)) if args.list_only else print
         try:
             found = highlights.suggest(str(local or args.url), info, args.method, args.auto, args.length,
-                                       (args.keywords or "").split(","), base_opts(args), args.lang, log)
+                                       (args.keywords or "").split(","), base_opts(args), args.lang,
+                                       skip_intro=args.skip_intro, snap=not args.no_snap,
+                                       words=get_words() if (not args.no_snap or args.method == "keywords") else [],
+                                       log=log)
         except (ValueError, RuntimeError, yt_dlp.utils.DownloadError) as e:
             sys.exit(f"auto mode failed: {e}")
         if not found:
@@ -327,6 +438,7 @@ def main(argv=None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     made = []
+    to_title: list[dict] = []
     full_video: Path | None = local  # cached full video (local file or fallback download)
     use_fallback = args.full_download or local is not None
     with tempfile.TemporaryDirectory(prefix="ytclip_") as tmp:
@@ -356,12 +468,32 @@ def main(argv=None) -> int:
                             print(f"   ! download failed: {e}\n   aborting remaining clips", file=sys.stderr)
                             break
                     raw = cut_local(full_video, c, Path(tmp) / f"cut{i}", args)
-                finish(raw, dest, args)
+                work = Path(tmp) / f"work{i}"
+                work.mkdir(exist_ok=True)
+                need_words = args.captions or args.ai_titles
+                ws = get_words() if need_words else None
+                used = finish(raw, dest, args, c, ws, work)
             except (yt_dlp.utils.DownloadError, subprocess.CalledProcessError, RuntimeError) as e:
                 print(f"   ! failed: {e}", file=sys.stderr)
                 continue
             print(f"   -> {dest}")
             made.append(dest)
+            if args.ai_titles:
+                import captions
+                text = (" ".join(w.text for w in used) if used
+                        else captions.text_between(ws or [], c.start, c.end))
+                to_title.append({"file": dest, "name": c.name, "start": c.start, "end": c.end,
+                                 "transcript": text})
+
+    if args.ai_titles and to_title:
+        import aititles
+        try:
+            metas = aititles.generate(title, to_title, args.ai_model)
+            for item, meta in zip(to_title, metas):
+                aititles.write_sidecar(item["file"], meta)
+                print(f"   AI title for {item['file'].name}: {meta['title']}")
+        except Exception as e:
+            print(f"   ! AI titles failed: {e}", file=sys.stderr)
 
     print(f"Done: {len(made)}/{len(clips)} clip(s) written.")
     return 0 if len(made) == len(clips) else 1
