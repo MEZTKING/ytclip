@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+build/
+dist/
+bin/
+tmp/
+web_clips/
+*.zip
+*.mp4
+*.mp3
+*.gif
+*.part

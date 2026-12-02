@@ -1,0 +1,65 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Download ffmpeg and deno to bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin, tmp | Out-Null
+          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile tmp/ffmpeg.zip
+          Expand-Archive tmp/ffmpeg.zip -DestinationPath tmp/ffmpeg
+          Get-ChildItem tmp/ffmpeg -Recurse -Include ffmpeg.exe, ffprobe.exe | Copy-Item -Destination bin
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile tmp/deno.zip
+          Expand-Archive tmp/deno.zip -DestinationPath bin
+          Get-ChildItem bin
+
+      - name: Build with PyInstaller
+        run: pyinstaller ytclip.spec --noconfirm
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          dist/ytclip/ytclip.exe --ytclip-cli --help | Select-Object -First 5
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dist/ytclip/_internal/bin/ffmpeg.exe -version | Select-Object -First 1
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item README.md dist/ytclip/
+          Compress-Archive -Path dist/ytclip -DestinationPath ytclip-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ytclip-windows-x64
+          path: ytclip-windows-x64.zip
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ytclip-windows-x64.zip
+          generate_release_notes: true

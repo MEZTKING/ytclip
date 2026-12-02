@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ytclip</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66;
+    --border: #e2e2dd; --accent: #d93025; --accent-text: #fff; --input: #fbfbfa;
+    --ok: #1e8e3e; --code: #f0f0ed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1e1e1c; --text: #ececea; --muted: #9a9a94;
+      --border: #33332f; --accent: #ef5350; --accent-text: #fff; --input: #262624;
+      --ok: #5bb974; --code: #10100f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 18px; display: flex; align-items: center; gap: 8px; }
+  h1 .dot { width: 12px; height: 12px; border-radius: 3px; background: var(--accent); }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+            padding: 16px; margin-bottom: 16px; }
+  input, select, button { font: inherit; color: inherit; }
+  input[type=text], input[type=number], select {
+    background: var(--input); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; min-width: 0; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { border: 1px solid var(--border); background: var(--input); border-radius: 8px;
+           padding: 8px 12px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.small { padding: 4px 8px; font-size: 13px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grow { flex: 1 1 240px; }
+  .muted { color: var(--muted); }
+  .error { color: var(--accent); margin-top: 8px; }
+  .player { position: relative; aspect-ratio: 16/9; background: #000; border-radius: 8px; overflow: hidden; margin: 12px 0; }
+  .player > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .chapters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chapters button { font-size: 13px; padding: 4px 9px; }
+  .clip { display: grid; grid-template-columns: 1fr 1fr 1.4fr auto; gap: 8px; align-items: end;
+          padding: 10px 0; border-top: 1px solid var(--border); }
+  .clip:first-child { border-top: 0; padding-top: 0; }
+  .clip label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .clip label .row { flex-wrap: nowrap; }
+  .clip input { width: 100%; }
+  @media (max-width: 640px) {
+    .clip { grid-template-columns: 1fr 1fr; }
+    .clip .name { grid-column: 1 / -1; }
+  }
+  .opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .opts label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  .opts label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
+  pre { background: var(--code); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+        max-height: 220px; overflow: auto; font-size: 12.5px; white-space: pre-wrap; margin: 12px 0 0; }
+  .results { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+  .result { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .result video, .result img { width: 100%; display: block; background: #000; max-height: 360px; object-fit: contain; }
+  .result audio { width: 100%; display: block; padding: 8px; }
+  .result .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; font-size: 13px; }
+  .result .bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  a { color: var(--accent); }
+  .status-ok { color: var(--ok); }
+  [hidden] { display: none !important; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  textarea { font: inherit; color: inherit; background: var(--input); border: 1px solid var(--border);
+             border-radius: 8px; padding: 8px 10px; width: 100%; min-height: 90px; resize: vertical; }
+  .hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  .score { font-size: 11px; color: var(--muted); }
+  .batchItem { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 4px 0;
+               border-bottom: 1px dashed var(--border); }
+  .batchItem span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span class="dot"></span>ytclip</h1>
+
+  <section>
+    <h2>1. Video</h2>
+    <form id="urlForm" class="row">
+      <input id="url" class="grow" type="text" placeholder="Paste a YouTube link…" autocomplete="off" required>
+      <button class="primary" id="loadBtn">Load</button>
+    </form>
+    <div id="urlError" class="error" hidden></div>
+    <div id="videoBox" hidden>
+      <div class="player"><div id="player"></div></div>
+      <div class="meta">
+        <div><strong id="vTitle"></strong> <span class="muted" id="vChannel"></span></div>
+        <div class="muted">Duration <span id="vDur"></span> · Now <strong id="vNow">0:00</strong></div>
+      </div>
+      <div id="chapters" class="chapters"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Automatic</h2>
+    <div class="opts">
+      <label>Find by
+        <select id="aMethod">
+          <option value="auto">Best moments (auto)</option>
+          <option value="heatmap">“Most replayed” graph</option>
+          <option value="audio">Loudest / most energetic audio</option>
+          <option value="keywords">Keywords in speech</option>
+          <option value="chapters">Chapters</option>
+        </select>
+      </label>
+      <label>How many clips <input id="aCount" type="number" min="1" max="50" value="5"></label>
+      <label>Clip length (sec) <input id="aLength" type="number" min="3" max="600" value="30"></label>
+      <label class="kw">Keywords (comma-separated) <input id="aKeywords" type="text" placeholder="goal, penalty"></label>
+      <label class="kw">Caption language <input id="aLang" type="text" value="en" maxlength="10"></label>
+    </div>
+    <p class="hint" id="aHint"></p>
+    <div class="row" style="margin-top:12px">
+      <button id="findBtn" type="button">🔍 Find highlights (review first)</button>
+      <button id="autoBtn" type="button" class="primary">⚡ Auto clip now</button>
+      <label class="row" style="gap:6px;font-size:13px"><input id="autoOnPaste" type="checkbox"> Auto clip as soon as I paste a link</label>
+    </div>
+    <details style="margin-top:14px">
+      <summary>Batch: auto clip many videos</summary>
+      <textarea id="batchUrls" placeholder="One link per line" style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:8px"><button id="batchBtn" type="button" class="primary">⚡ Auto clip all</button><span id="batchStatus" class="muted"></span></div>
+      <div id="batchList"></div>
+    </details>
+    <div id="autoError" class="error" hidden></div>
+  </section>
+
+  <section>
+    <h2>3. Clips <span class="muted" style="text-transform:none;letter-spacing:0">— manual control: edit, add or remove anything</span></h2>
+    <div id="clips"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="addClip" type="button">+ Add clip</button>
+      <span class="muted" style="font-size:13px">Times like <code>1:23</code>, <code>83</code>, <code>2m10s</code>; end can be <code>+15</code> for a duration. “⏱” grabs the player’s current time.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>4. Options</h2>
+    <div class="opts">
+      <label>Format
+        <select id="format"><option value="mp4">MP4 video</option><option value="gif">GIF</option><option value="mp3">MP3 audio</option></select>
+      </label>
+      <label>Max quality
+        <select id="height"><option>2160</option><option selected>1080</option><option>720</option><option>480</option><option>360</option></select>
+      </label>
+      <label>Speed
+        <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select>
+      </label>
+      <label>Padding (sec each side)
+        <input id="padding" type="number" min="0" max="30" step="0.5" value="0">
+      </label>
+      <label>Use login cookies from
+        <select id="cookies"><option value="">(none)</option><option>chrome</option><option>edge</option><option>firefox</option><option>brave</option><option>opera</option></select>
+      </label>
+      <label class="check"><input id="vertical" type="checkbox"> Vertical 9:16 (Shorts)</label>
+      <label class="check"><input id="mute" type="checkbox"> Mute audio</label>
+      <label class="check"><input id="fullDownload" type="checkbox"> Download full video first</label>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button class="primary" id="go" type="button">✂ Make clips</button>
+      <button id="cancelBtn" type="button" hidden>■ Cancel</button>
+      <button id="folderBtn" type="button">📂 Open clips folder</button>
+      <span id="jobStatus" class="muted"></span>
+    </div>
+    <div id="goError" class="error" hidden></div>
+    <pre id="log" hidden></pre>
+    <div id="results" class="results"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let player = null, ytReady = false, pendingVideo = null, video = null;
+
+// ---------- time helpers
+function fmt(t) {
+  t = Math.max(0, t || 0);
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  const ss = (Math.round(s * 10) / 10).toFixed(s % 1 ? 1 : 0).padStart(s % 1 ? 4 : 2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+function parseTime(s) {
+  s = String(s).trim().toLowerCase();
+  if (!s) return NaN;
+  const hm = s.match(/^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/);
+  if (hm && (hm[1] || hm[2] || hm[3])) return (+hm[1] || 0) * 3600 + (+hm[2] || 0) * 60 + (+hm[3] || 0);
+  const parts = s.split(":");
+  if (parts.length > 3 || parts.some(p => p === "" || isNaN(p))) return NaN;
+  return parts.reduce((a, p) => a * 60 + parseFloat(p), 0);
+}
+function showError(el, msg) { el.textContent = msg || ""; el.hidden = !msg; }
+
+// ---------- YouTube player
+window.onYouTubeIframeAPIReady = () => { ytReady = true; if (pendingVideo) mountPlayer(pendingVideo); };
+(function loadYT() {
+  const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(s);
+})();
+function mountPlayer(id) {
+  if (!ytReady) { pendingVideo = id; return; }
+  if (player) { player.loadVideoById(id); player.pauseVideo(); return; }
+  player = new YT.Player("player", { videoId: id, playerVars: { rel: 0, modestbranding: 1 } });
+}
+function currentTime() { return player && player.getCurrentTime ? player.getCurrentTime() : 0; }
+setInterval(() => { if (player && player.getCurrentTime) $("vNow").textContent = fmt(player.getCurrentTime()); }, 250);
+
+// ---------- load video
+$("urlForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = $("url").value.trim();
+  showError($("urlError"), "");
+  $("loadBtn").disabled = true; $("loadBtn").textContent = "Loading…";
+  try {
+    const r = await fetch("/api/info", { method: "POST", body: JSON.stringify({ url }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "failed to load video");
+    video = d;
+    $("vTitle").textContent = d.title || "";
+    $("vChannel").textContent = d.channel ? "· " + d.channel : "";
+    $("vDur").textContent = fmt(d.duration);
+    $("videoBox").hidden = false;
+    if (d.extractor === "Youtube") {
+      mountPlayer(d.id);
+    } else {
+      $("player").outerHTML = `<img id="player" alt="">`;
+      $("player").src = d.thumbnail || "";
+    }
+    const ch = $("chapters"); ch.innerHTML = "";
+    d.chapters.forEach(c => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = `+ ${c.title} (${fmt(c.start)})`;
+      b.title = "Add this chapter as a clip";
+      b.onclick = () => addClip(fmt(c.start), fmt(c.end), c.title);
+      ch.appendChild(b);
+    });
+  } catch (err) {
+    showError($("urlError"), err.message);
+  } finally {
+    $("loadBtn").disabled = false; $("loadBtn").textContent = "Load";
+  }
+});
+
+// ---------- clip rows
+function addClip(start = "", end = "", name = "") {
+  const rows = $("clips");
+  // replace a single empty starter row
+  const only = rows.querySelectorAll(".clip");
+  if (only.length === 1 && !only[0].querySelector(".start").value && !only[0].querySelector(".end").value && (start || end)) only[0].remove();
+  const div = document.createElement("div");
+  div.className = "clip";
+  div.innerHTML = `
+    <label>Start<div class="row"><input class="start" type="text" placeholder="0:00"><button type="button" class="small grab" data-f="start" title="Use current player time">⏱</button></div></label>
+    <label>End<div class="row"><input class="end" type="text" placeholder="0:30"><button type="button" class="small grab" data-f="end" title="Use current player time">⏱</button></div></label>
+    <label class="name">Name (optional)<input class="nm" type="text" placeholder="best-moment"></label>
+    <div class="row"><button type="button" class="small preview" title="Play this range">▶</button><button type="button" class="small rm" title="Remove">✕</button></div>`;
+  div.querySelector(".start").value = start;
+  div.querySelector(".end").value = end;
+  div.querySelector(".nm").value = name;
+  div.querySelectorAll(".grab").forEach(b => b.onclick = () => {
+    if (!player) return;
+    div.querySelector("." + b.dataset.f).value = fmt(currentTime());
+  });
+  div.querySelector(".preview").onclick = () => {
+    const s = parseTime(div.querySelector(".start").value);
+    if (player && !isNaN(s)) { player.seekTo(s, true); player.playVideo(); }
+  };
+  div.querySelector(".rm").onclick = () => { div.remove(); if (!rows.children.length) addClip(); };
+  rows.appendChild(div);
+}
+$("addClip").onclick = () => addClip();
+addClip();
+
+// ---------- options (remembered between visits)
+const OPT_IDS = ["format", "height", "speed", "padding", "vertical", "mute", "fullDownload", "cookies",
+                 "aMethod", "aCount", "aLength", "aKeywords", "aLang", "autoOnPaste"];
+function saveOpts() {
+  const o = {}; OPT_IDS.forEach(id => { const e = $(id); o[id] = e.type === "checkbox" ? e.checked : e.value; });
+  try { localStorage.setItem("ytclip-opts", JSON.stringify(o)); } catch (e) {}
+}
+(function loadOpts() {
+  let o = {}; try { o = JSON.parse(localStorage.getItem("ytclip-opts") || "{}"); } catch (e) {}
+  OPT_IDS.forEach(id => { if (id in o) { const e = $(id); if (e.type === "checkbox") e.checked = o[id]; else e.value = o[id]; } });
+  OPT_IDS.forEach(id => $(id).addEventListener("change", saveOpts));
+})();
+const HINTS = {
+  auto: "Uses YouTube's “Most replayed” data when the video has it (instant), otherwise analyses the audio.",
+  heatmap: "Picks the parts viewers rewatch most. Instant — no download needed. Not every video has this data.",
+  audio: "Downloads the audio and finds the loudest, most energetic stretches (cheering, laughter, action).",
+  keywords: "Reads the captions and clips every moment one of your words or phrases is said.",
+  chapters: "One clip per chapter, trimmed to the clip length.",
+};
+function syncMethod() {
+  const m = $("aMethod").value;
+  document.querySelectorAll(".kw").forEach(e => e.hidden = m !== "keywords");
+  $("aHint").textContent = HINTS[m];
+}
+$("aMethod").addEventListener("change", syncMethod); syncMethod();
+
+function autoSettings() {
+  return { method: $("aMethod").value, count: +$("aCount").value || 5, length: +$("aLength").value || 30,
+           keywords: $("aKeywords").value, lang: $("aLang").value || "en" };
+}
+function clipOptions() {
+  return { format: $("format").value, height: +$("height").value, speed: +$("speed").value,
+           padding: +$("padding").value || 0, vertical: $("vertical").checked, mute: $("mute").checked,
+           full_download: $("fullDownload").checked, cookies_browser: $("cookies").value };
+}
+
+// ---------- jobs
+let currentJob = null, busy = false;
+function setBusy(on) {
+  busy = on;
+  ["go", "findBtn", "autoBtn", "batchBtn"].forEach(id => $(id).disabled = on);
+  $("cancelBtn").hidden = !on;
+}
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", body: JSON.stringify(body || {}) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || "request failed");
+  return d;
+}
+async function waitJob(job, statusEl) {
+  currentJob = job;
+  const log = $("log"); log.hidden = false;
+  while (true) {
+    const r = await fetch(`/api/job/${job}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    log.textContent = d.log.join("\n"); log.scrollTop = log.scrollHeight;
+    if (d.status !== "running") { currentJob = null; return d; }
+    statusEl.textContent = "Working…";
+    await new Promise(res => setTimeout(res, 800));
+  }
+}
+$("cancelBtn").onclick = () => { if (currentJob) api(`/api/job/${currentJob}/cancel`); batchCancelled = true; };
+let lastJob = null;
+$("folderBtn").onclick = () => api("/api/open-folder", { job: lastJob || "" }).catch(e => showError($("goError"), e.message));
+
+function clipStatusText(d) {
+  if (d.status === "cancelled") return "Cancelled";
+  if (d.status === "done") return `<span class="status-ok">✓ ${d.files.length} clip(s) ready</span>`;
+  return d.files.length ? `${d.files.length} clip(s) made — some failed, see log` : "Failed — see log";
+}
+
+async function runClip(body) {
+  $("results").innerHTML = ""; $("log").textContent = "";
+  $("jobStatus").textContent = "Starting…";
+  const { job } = await api("/api/clip", body);
+  const d = await waitJob(job, $("jobStatus"));
+  lastJob = job;
+  $("jobStatus").innerHTML = clipStatusText(d);
+  renderResults(job, d.files);
+  return d;
+}
+
+// manual: clip the rows in the list
+$("go").onclick = async () => {
+  showError($("goError"), "");
+  const url = $("url").value.trim();
+  if (!url) return showError($("goError"), "Paste a video link first.");
+  const clips = [];
+  for (const [i, row] of [...document.querySelectorAll(".clip")].entries()) {
+    const start = row.querySelector(".start").value.trim(), end = row.querySelector(".end").value.trim();
+    if (!start && !end) continue;
+    const s = parseTime(start);
+    const e = end.startsWith("+") ? s + parseFloat(end.slice(1)) : parseTime(end);
+    if (isNaN(s) || isNaN(e)) return showError($("goError"), `Clip ${i + 1}: couldn't read the times.`);
+    if (e <= s) return showError($("goError"), `Clip ${i + 1}: end must be after start.`);
+    clips.push({ start, end, name: row.querySelector(".nm").value.trim() });
+  }
+  if (!clips.length) return showError($("goError"), "Add at least one clip with a start and end — or use Automatic.");
+  setBusy(true);
+  try { await runClip({ url, clips, ...clipOptions() }); }
+  catch (err) { showError($("goError"), err.message); $("jobStatus").textContent = ""; }
+  finally { setBusy(false); }
+};
+
+// automatic, review first: fill the clip list with suggestions
+$("findBtn").onclick = async () => {
+  showError($("autoError"), "");
+  const url = $("url").value.trim();
+  if (!url) return showError($("autoError"), "Paste a video link first.");
+  setBusy(true);
+  $("jobStatus").textContent = "Finding highlights…";
+  try {
+    const { job } = await api("/api/suggest", { url, auto: autoSettings(), cookies_browser: $("cookies").value });
+    const d = await waitJob(job, $("jobStatus"));
+    if (d.status !== "done") throw new Error(d.status === "cancelled" ? "Cancelled" : (d.log.filter(l => l.trim()).pop() || "No highlights found"));
+    $("clips").innerHTML = "";
+    d.suggestions.forEach(c => addClip(c.start, c.end, c.name));
+    $("jobStatus").textContent = `Found ${d.suggestions.length} highlight(s) — review them below, then Make clips.`;
+    $("clips").scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (err) { showError($("autoError"), err.message); $("jobStatus").textContent = ""; }
+  finally { setBusy(false); }
+};
+
+// fully automatic: find + clip in one go
+async function autoClip(url) {
+  return runClip({ url, auto: autoSettings(), ...clipOptions() });
+}
+$("autoBtn").onclick = async () => {
+  showError($("autoError"), "");
+  const url = $("url").value.trim();
+  if (!url) return showError($("autoError"), "Paste a video link first.");
+  setBusy(true);
+  try { await autoClip(url); }
+  catch (err) { showError($("autoError"), err.message); $("jobStatus").textContent = ""; }
+  finally { setBusy(false); }
+};
+$("url").addEventListener("paste", () => setTimeout(() => {
+  if (!/^https?:\/\//.test($("url").value.trim())) return;
+  $("urlForm").requestSubmit();
+  if ($("autoOnPaste").checked && !busy) $("autoBtn").click();
+}, 50));
+
+// batch
+let batchCancelled = false;
+$("batchBtn").onclick = async () => {
+  const urls = $("batchUrls").value.split(/\s+/).map(u => u.trim()).filter(u => /^https?:\/\//.test(u));
+  if (!urls.length) return showError($("autoError"), "Paste at least one link (one per line).");
+  showError($("autoError"), "");
+  batchCancelled = false;
+  setBusy(true);
+  const list = $("batchList"); list.innerHTML = "";
+  const items = urls.map(u => {
+    const row = document.createElement("div"); row.className = "batchItem";
+    const a = document.createElement("span"); a.textContent = u;
+    const b = document.createElement("span"); b.textContent = "waiting"; b.className = "muted";
+    row.append(a, b); list.appendChild(row); return b;
+  });
+  let ok = 0;
+  for (const [i, u] of urls.entries()) {
+    if (batchCancelled) { items[i].textContent = "skipped"; continue; }
+    $("batchStatus").textContent = `Video ${i + 1} of ${urls.length}`;
+    items[i].textContent = "working…";
+    try {
+      const d = await autoClip(u);
+      items[i].innerHTML = clipStatusText(d);
+      if (d.files.length) ok++;
+    } catch (err) { items[i].textContent = "failed: " + err.message; }
+  }
+  $("batchStatus").textContent = `Finished: ${ok}/${urls.length} video(s) clipped. Use “Open clips folder” to see everything.`;
+  lastJob = null;
+  setBusy(false);
+};
+
+function renderResults(job, files) {
+  const box = $("results");
+  box.innerHTML = "";
+  files.forEach(f => {
+    const src = `/files/${job}/${encodeURIComponent(f)}`;
+    const card = document.createElement("div");
+    card.className = "result";
+    let media;
+    if (f.endsWith(".mp4")) { media = document.createElement("video"); media.controls = true; media.preload = "metadata"; }
+    else if (f.endsWith(".gif")) { media = document.createElement("img"); media.alt = f; }
+    else { media = document.createElement("audio"); media.controls = true; }
+    media.src = src;
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    const name = document.createElement("span"); name.textContent = f; name.title = f;
+    const a = document.createElement("a"); a.href = src + "?dl=1"; a.textContent = "Download";
+    bar.append(name, a);
+    card.append(media, bar);
+    box.appendChild(card);
+  });
+}
+fetch("/api/config").then(r => r.json()).then(c => { $("folderBtn").title = "Clips are saved in " + c.output_dir; });
+</script>
+</body>
+</html>

@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Simple web UI for ytclip. No extra dependencies beyond ytclip's own.
+
+    python webui.py            # then open http://127.0.0.1:8765
+    python webui.py --port 9000 --host 0.0.0.0
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import re
+import subprocess
+import sys
+import threading
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import unquote
+
+import ytclip
+
+FROZEN = getattr(sys, "frozen", False)  # running as a packaged exe (PyInstaller)
+HERE = Path(__file__).resolve().parent
+RES = Path(getattr(sys, "_MEIPASS", HERE))
+JOBS_DIR = (Path.home() / "Videos" / "ytclip") if FROZEN else (HERE / "web_clips")
+INDEX_HTML = RES / "web" / "index.html"
+CLIP_LINE = re.compile(r"^(\S+)\t(\S+)\t(.*)$")
+
+
+def ytclip_cmd() -> list[str]:
+    """Command prefix that runs the ytclip CLI (works from source and from the exe)."""
+    if FROZEN:
+        return [sys.executable, "--ytclip-cli"]
+    return [sys.executable, "-u", str(HERE / "ytclip.py")]
+FORMATS = {"mp4", "gif", "mp3"}
+
+jobs: dict[str, dict] = {}
+jobs_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------- jobs
+def run_job(job_id: str, cmd: list[str]) -> None:
+    job = jobs[job_id]
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no extra console window
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace", bufsize=1, env=env, **kw)
+    with jobs_lock:
+        job["proc"] = proc
+    for line in proc.stdout:
+        line = line.rstrip()
+        with jobs_lock:
+            m = CLIP_LINE.match(line) if job["kind"] == "suggest" else None
+            if m:
+                job["suggestions"].append({"start": m[1], "end": m[2], "name": m[3]})
+            else:
+                job["log"].append(line)
+    proc.wait()
+    out_dir = JOBS_DIR / job_id
+    with jobs_lock:
+        job.pop("proc", None)
+        job["files"] = sorted(f.name for f in out_dir.iterdir()
+                              if f.suffix.lower() in (".mp4", ".gif", ".mp3")) if out_dir.exists() else []
+        if job.get("cancelled"):
+            job["status"] = "cancelled"
+        elif job["kind"] == "suggest":
+            job["status"] = "done" if proc.returncode == 0 and job["suggestions"] else "failed"
+        else:
+            job["status"] = "done" if proc.returncode == 0 else ("partial" if job["files"] else "failed")
+
+
+def check_url(data: dict) -> str:
+    url = str(data.get("url", "")).strip()
+    if not re.match(r"^https?://", url):
+        raise ValueError("URL must start with http:// or https://")
+    return url
+
+
+def auto_args(data: dict) -> list[str]:
+    a = data.get("auto") or {}
+    method = a.get("method", "auto")
+    if method not in ("auto", "heatmap", "audio", "keywords", "chapters"):
+        raise ValueError("bad auto method")
+    args = ["--auto", str(max(1, min(50, int(a.get("count", 5))))), "--method", method,
+            "--length", str(max(3.0, min(600.0, float(a.get("length", 30)))))]
+    if method == "keywords":
+        kw = str(a.get("keywords", "")).strip()
+        if not kw:
+            raise ValueError("enter one or more keywords")
+        args += ["--keywords", kw, "--lang", re.sub(r"[^\w-]", "", str(a.get("lang", "en"))) or "en"]
+    return args
+
+
+def launch(kind: str, job_id: str, cmd: list[str]) -> str:
+    with jobs_lock:
+        jobs[job_id] = {"kind": kind, "status": "running", "log": [], "files": [], "suggestions": []}
+    threading.Thread(target=run_job, args=(job_id, cmd), daemon=True).start()
+    return job_id
+
+
+def start_suggest(data: dict) -> str:
+    url = check_url(data)
+    job_id = uuid.uuid4().hex[:12]
+    return launch("suggest", job_id, [*ytclip_cmd(), url, *auto_args(data), *cookie_args(data), "--list-only"])
+
+
+def start_job(data: dict) -> str:
+    url = check_url(data)
+    clips = [] if data.get("auto") else (data.get("clips") or [])
+    if not clips and not data.get("auto"):
+        raise ValueError("add at least one clip")
+
+    lines = []
+    for i, c in enumerate(clips, 1):
+        start, end = str(c.get("start", "")).strip(), str(c.get("end", "")).strip()
+        try:
+            s = ytclip.parse_time(start)
+            e = s + float(end[1:]) if end.startswith("+") else ytclip.parse_time(end)
+        except ValueError:
+            raise ValueError(f"clip {i}: bad time format")
+        if e <= s:
+            raise ValueError(f"clip {i}: end must be after start")
+        name = re.sub(r"[^\w\s-]", "", str(c.get("name", "")))[:60].strip()
+        lines.append(f"{s} {e} {name}".rstrip())
+
+    fmt = data.get("format", "mp4")
+    if fmt not in FORMATS:
+        raise ValueError("bad format")
+
+    job_id = uuid.uuid4().hex[:12]
+    out_dir = JOBS_DIR / job_id
+    out_dir.mkdir(parents=True)
+    cmd = [*ytclip_cmd(), url, "-o", str(out_dir), "-f", fmt,
+           "--height", str(int(data.get("height", 1080))),
+           "--speed", str(float(data.get("speed", 1.0))),
+           "--padding", str(float(data.get("padding", 0)))]
+    if data.get("vertical"):
+        cmd.append("--vertical")
+    if data.get("mute"):
+        cmd.append("--mute")
+    if data.get("full_download"):
+        cmd.append("--full-download")
+    if data.get("auto"):
+        cmd += auto_args(data)
+    else:
+        clips_file = out_dir / "clips.txt"
+        clips_file.write_text("\n".join(lines) + "\n")
+        cmd += ["--clips", str(clips_file)]
+    return launch("clip", job_id, cmd + cookie_args(data))
+
+
+def cookie_args(data: dict) -> list[str]:
+    browser = str(data.get("cookies_browser", "")).strip().lower()
+    if browser in ("chrome", "firefox", "edge", "brave", "opera", "vivaldi", "safari", "chromium"):
+        return ["--cookies-from-browser", browser]
+    return []
+
+
+def video_info(url: str) -> dict:
+    args = SimpleNamespace(verbose=False, cookies=None, cookies_from_browser=None)
+    info = ytclip.get_info(url, args)
+    return {
+        "id": info.get("id"),
+        "extractor": info.get("extractor_key"),
+        "title": info.get("title"),
+        "channel": info.get("channel") or info.get("uploader"),
+        "duration": info.get("duration") or 0,
+        "thumbnail": info.get("thumbnail"),
+        "chapters": [{"title": c["title"], "start": c["start_time"], "end": c["end_time"]}
+                     for c in info.get("chapters") or []],
+    }
+
+
+# ---------------------------------------------------------------- http
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ytclip-web"
+
+    def log_message(self, fmt, *a):  # quieter console
+        if self.path.startswith("/api/job/"):
+            return
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % a))
+
+    def send_json(self, obj, status=HTTPStatus.OK):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 1_000_000:
+            raise ValueError("request too large")
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def do_GET(self):
+        path = unquote(self.path.split("?", 1)[0])
+        if path == "/api/config":
+            return self.send_json({"output_dir": str(JOBS_DIR), "can_open": True})
+        if path == "/":
+            body = INDEX_HTML.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif m := re.fullmatch(r"/api/job/([0-9a-f]{12})", path):
+            with jobs_lock:
+                job = jobs.get(m[1])
+                snap = {k: v for k, v in job.items() if k != "proc"} if job else None
+                snap = json.loads(json.dumps(snap)) if snap else None
+            if snap is None:
+                return self.send_json({"error": "no such job"}, HTTPStatus.NOT_FOUND)
+            self.send_json(snap)
+        elif m := re.fullmatch(r"/files/([0-9a-f]{12})/([^/]+)", path):
+            self.serve_file(JOBS_DIR / m[1] / m[2], download="dl=1" in self.path)
+        else:
+            self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def serve_file(self, f: Path, download: bool):
+        try:
+            f = f.resolve()
+            f.relative_to(JOBS_DIR.resolve())
+        except ValueError:
+            return self.send_json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+        if not f.is_file():
+            return self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+        size = f.stat().st_size
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        start, end = 0, size - 1
+        rng = self.headers.get("Range")
+        if rng and (m := re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())):
+            if m[1]:
+                start = int(m[1])
+                end = int(m[2]) if m[2] else end
+            elif m[2]:
+                start = max(0, size - int(m[2]))
+            end = min(end, size - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{f.name}"')
+        self.end_headers()
+        with f.open("rb") as fh:
+            fh.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                remaining -= len(chunk)
+
+    def do_POST(self):
+        try:
+            data = self.read_json()
+            if self.path == "/api/info":
+                url = str(data.get("url", "")).strip()
+                if not re.match(r"^https?://", url):
+                    raise ValueError("URL must start with http:// or https://")
+                self.send_json(video_info(url))
+            elif self.path == "/api/clip":
+                self.send_json({"job": start_job(data)})
+            elif self.path == "/api/suggest":
+                self.send_json({"job": start_suggest(data)})
+            elif m := re.fullmatch(r"/api/job/([0-9a-f]{12})/cancel", self.path):
+                with jobs_lock:
+                    job = jobs.get(m[1])
+                    if job and job.get("proc"):
+                        job["cancelled"] = True
+                        job["proc"].terminate()
+                self.send_json({"ok": True})
+            elif self.path == "/api/open-folder":
+                job = str(data.get("job", ""))
+                folder = JOBS_DIR / job if re.fullmatch(r"[0-9a-f]{12}", job) else JOBS_DIR
+                folder.mkdir(parents=True, exist_ok=True)
+                open_path(folder)
+                self.send_json({"ok": True})
+            else:
+                self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+        except (ValueError, json.JSONDecodeError) as e:
+            self.send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        except Exception as e:  # yt-dlp errors etc.
+            msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
+            self.send_json({"error": msg}, HTTPStatus.BAD_GATEWAY)
+
+
+def open_path(p: Path) -> None:
+    if os.name == "nt":
+        os.startfile(p)  # noqa
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(p)])
+    else:
+        subprocess.Popen(["xdg-open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def main(argv=None, open_browser=False):
+    p = argparse.ArgumentParser(description="Web UI for ytclip")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--open", action="store_true", help="open the UI in your browser")
+    a = p.parse_args(argv)
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    except OSError:  # port busy -> pick a free one
+        srv = ThreadingHTTPServer((a.host, 0), Handler)
+    url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{srv.server_address[1]}"
+    print(f"ytclip web UI running at {url}\nClips are saved in {JOBS_DIR}\nClose this window to quit.")
+    if a.open or open_browser:
+        import webbrowser
+        threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
