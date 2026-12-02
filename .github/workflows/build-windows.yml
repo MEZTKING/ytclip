@@ -39,12 +39,19 @@ jobs:
       - name: Build with PyInstaller
         run: pyinstaller ytclip.spec --noconfirm
 
-      - name: Smoke test
+      - name: Smoke test (exe auto-clips a generated video with bundled ffmpeg)
         shell: pwsh
         run: |
-          dist/ytclip/ytclip.exe --ytclip-cli --help | Select-Object -First 5
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          dist/ytclip/_internal/bin/ffmpeg.exe -version | Select-Object -First 1
+          $ErrorActionPreference = "Stop"
+          $ff = "dist/ytclip/_internal/bin/ffmpeg.exe"
+          if (-not (Test-Path $ff)) { throw "ffmpeg not bundled" }
+          if (-not (Test-Path "dist/ytclip/_internal/bin/deno.exe")) { throw "deno not bundled" }
+          & $ff -v error -f lavfi -i testsrc2=size=640x360:rate=25:duration=30 -f lavfi -i "sine=f=300:duration=30,volume='if(between(t,10,16),1.0,0.05)':eval=frame" -c:v libx264 -c:a aac -shortest test.mp4
+          dist/ytclip/ytclip.exe --ytclip-cli test.mp4 --auto 1 --method audio --length 6 --vertical -o smoke
+          if ($LASTEXITCODE -ne 0) { throw "exe exited with $LASTEXITCODE" }
+          $out = Get-ChildItem smoke -Filter *.mp4
+          if ($out.Count -ne 1) { throw "expected 1 clip, got $($out.Count)" }
+          Write-Host "OK: $($out.Name) $($out.Length) bytes"
 
       - name: Package
         shell: pwsh
