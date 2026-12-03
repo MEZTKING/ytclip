@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>ytclip</title>
 <style>
   :root {
@@ -95,6 +96,39 @@
   .clipmeta .tags { color: var(--accent); }
   .clipmeta button { justify-self: start; margin-top: 4px; }
   footer { color: var(--muted); font-size: 13px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  /* watch & clip */
+  .watchSlot { margin: 12px 0; }
+  .watch { background: var(--panel); }
+  .watch .player { margin: 0; }
+  .watchbar { padding-top: 10px; display: grid; gap: 8px; }
+  .watchbar .row { gap: 6px; }
+  .watchbar .sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 4px; }
+  .watchbar button.rec { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  kbd { font: 11px/1 ui-monospace, monospace; padding: 2px 5px; border: 1px solid var(--border); border-bottom-width: 2px;
+        border-radius: 4px; color: var(--muted); margin-left: 4px; background: var(--panel); }
+  .timeline { position: relative; height: 26px; background: var(--input); border: 1px solid var(--border);
+              border-radius: 6px; cursor: pointer; overflow: hidden; }
+  .timeline .seg { position: absolute; top: 3px; bottom: 3px; background: var(--accent); opacity: .55; border-radius: 3px; min-width: 3px; }
+  .timeline .seg.made { background: var(--ok); }
+  .timeline .seg.pending { opacity: .3; background: repeating-linear-gradient(45deg, var(--accent) 0 6px, transparent 6px 10px); }
+  .timeline .seg.sel { opacity: .9; }
+  .timeline .playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; }
+  .wstatus { font-size: 13px; justify-content: space-between; }
+  .wstatus .opt { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .wstatus input[type=number] { width: 64px; padding: 4px 6px; }
+  #mStatus.rec { color: var(--accent); font-weight: 600; }
+  .watch:fullscreen { display: flex; flex-direction: column; background: #000; padding: 0; }
+  .watch:fullscreen .player { flex: 1; aspect-ratio: auto; border-radius: 0; }
+  .watch:fullscreen .watchbar { background: var(--panel); padding: 8px 12px 10px; }
+  .watch.mini { position: fixed; top: 12px; right: 12px; width: min(440px, 46vw); z-index: 20; padding: 8px;
+                border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
+  .watch.mini .wstatus .opt, .watch.mini .hideMini { display: none; }
+  .watch.mini .watchbar button.small { padding: 3px 6px; }
+  .watch.mini kbd { display: none; }
+  .clip .badge { font-size: 12px; color: var(--muted); }
+  .clip .badge.ok { color: var(--ok); }
+  .clip.flash { animation: flash 1s ease-out; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } to { background: transparent; } }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
   .tabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   textarea { font: inherit; color: inherit; background: var(--input); border: 1px solid var(--border);
@@ -118,7 +152,36 @@
     </form>
     <div id="urlError" class="error" hidden></div>
     <div id="videoBox" hidden>
-      <div class="player"><div id="player"></div></div>
+      <div class="watchSlot" id="watchSlot">
+        <div class="watch" id="watch">
+          <div class="player"><div id="player"></div></div>
+          <div class="watchbar">
+            <div class="row">
+              <button type="button" class="small" id="mIn" title="Mark where a clip starts">⏺ Start<kbd>I</kbd></button>
+              <button type="button" class="small" id="mOut" title="Mark where the clip ends (without a start: clips the last N seconds)">⏹ End<kbd>O</kbd></button>
+              <button type="button" class="small" id="mLast" title="Clip the last N seconds you just watched">✂ Last <span id="mLastN">30</span>s<kbd>C</kbd></button>
+              <span class="sep"></span>
+              <button type="button" class="small" id="mBack" title="Back 5 seconds (← for 1 s)">⏪ 5s<kbd>J</kbd></button>
+              <button type="button" class="small" id="mPlay" title="Play / pause (or Space)">⏯<kbd>K</kbd></button>
+              <button type="button" class="small" id="mFwd" title="Forward 5 seconds (→ for 1 s)">5s ⏩<kbd>L</kbd></button>
+              <span class="sep"></span>
+              <button type="button" class="small" id="mUndo" title="Undo the last mark">↶ Undo<kbd>Z</kbd></button>
+              <button type="button" class="small" id="mFull" title="Full screen, keeping these buttons">⛶<kbd>F</kbd></button>
+            </div>
+            <div class="timeline" id="timeline" title="Your clips on the video's timeline - click to jump"><div class="playhead" id="tlHead"></div></div>
+            <div class="row wstatus">
+              <span id="mStatus" role="status"></span>
+              <span class="row">
+                <label class="opt">Last <input id="mLen" type="number" min="3" max="600" value="30"> s</label>
+                <label class="opt"><input id="liveMake" type="checkbox"> Make each clip right away</label>
+                <label class="opt hideMini"><input id="pinPlayer" type="checkbox" checked> Keep player on screen</label>
+                <button type="button" class="small primary" id="mGo">✂ Make clips</button>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="embedError" class="error" hidden></div>
       <div class="meta">
         <div><strong id="vTitle"></strong> <span class="muted" id="vChannel"></span></div>
         <div class="muted">Duration <span id="vDur"></span> · Now <strong id="vNow">0:00</strong></div>
@@ -283,9 +346,16 @@ window.onYouTubeIframeAPIReady = () => { ytReady = true; if (pendingVideo) mount
 function mountPlayer(id) {
   if (!ytReady) { pendingVideo = id; return; }
   if (player) { player.loadVideoById(id); player.pauseVideo(); return; }
-  player = new YT.Player("player", { videoId: id, playerVars: { rel: 0, modestbranding: 1 } });
+  player = new YT.Player("player", {
+    videoId: id,
+    playerVars: { rel: 0, modestbranding: 1, fs: 0, playsinline: 1, origin: location.origin },
+    events: { onError: (e) => showError($("embedError"), [101, 150, 153].includes(e.data)
+      ? "YouTube doesn't allow this video to be played inside other apps. Watch it on youtube.com and type the times into the clip list below - everything else still works."
+      : "The player couldn't play this video (YouTube error " + e.data + ").") },
+  });
 }
 function currentTime() { return player && player.getCurrentTime ? player.getCurrentTime() : 0; }
+function duration() { return (player && player.getDuration && player.getDuration()) || (video && video.duration) || 0; }
 setInterval(() => { if (player && player.getCurrentTime) $("vNow").textContent = fmt(player.getCurrentTime()); }, 250);
 
 // ---------- load video
@@ -298,7 +368,10 @@ $("urlForm").addEventListener("submit", async (e) => {
     const r = await fetch("/api/info", { method: "POST", headers: { "X-Ytclip": "1" }, body: JSON.stringify({ url }) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "failed to load video");
+    const changed = !video || video.id !== d.id;
     video = d;
+    showError($("embedError"), "");
+    if (changed) restoreClips(d.id);
     $("vTitle").textContent = d.title || "";
     $("vChannel").textContent = d.channel ? "· " + d.channel : "";
     $("vDur").textContent = fmt(d.duration);
@@ -337,20 +410,60 @@ function addClip(start = "", end = "", name = "") {
     <label>Start<div class="row"><input class="start" type="text" placeholder="0:00"><button type="button" class="small grab" data-f="start" title="Use current player time">⏱</button></div></label>
     <label>End<div class="row"><input class="end" type="text" placeholder="0:30"><button type="button" class="small grab" data-f="end" title="Use current player time">⏱</button></div></label>
     <label class="name">Name (optional)<input class="nm" type="text" placeholder="best-moment"></label>
-    <div class="row"><button type="button" class="small preview" title="Play this range">▶</button><button type="button" class="small rm" title="Remove">✕</button></div>`;
+    <div class="row"><span class="badge"></span><button type="button" class="small preview" title="Play this range">▶</button><button type="button" class="small rm" title="Remove">✕</button></div>`;
   div.querySelector(".start").value = start;
   div.querySelector(".end").value = end;
   div.querySelector(".nm").value = name;
   div.querySelectorAll(".grab").forEach(b => b.onclick = () => {
     if (!player) return;
     div.querySelector("." + b.dataset.f).value = fmt(currentTime());
+    setMade(div, null); saveClips();
   });
+  div.querySelectorAll(".start, .end").forEach(i => i.addEventListener("input", () => setMade(div, null)));
+  div.addEventListener("input", saveClips);
   div.querySelector(".preview").onclick = () => {
     const s = parseTime(div.querySelector(".start").value);
     if (player && !isNaN(s)) { player.seekTo(s, true); player.playVideo(); }
   };
-  div.querySelector(".rm").onclick = () => { div.remove(); if (!rows.children.length) addClip(); };
+  div.querySelector(".rm").onclick = () => { div.remove(); if (!rows.children.length) addClip(); saveClips(); };
   rows.appendChild(div);
+  saveClips();
+  return div;
+}
+function clipRows() { return [...document.querySelectorAll("#clips .clip")]; }
+function rowRange(row) {
+  const s = parseTime(row.querySelector(".start").value), endTxt = row.querySelector(".end").value.trim();
+  const e = endTxt.startsWith("+") ? s + parseFloat(endTxt.slice(1)) : parseTime(endTxt);
+  return [s, e];
+}
+// state of a clip made with "Make each clip right away": null | "queued" | "making" | "made" | "failed"
+function setMade(row, state) {
+  row.dataset.made = state || "";
+  const b = row.querySelector(".badge");
+  b.textContent = { queued: "queued", making: "making…", made: "✓ made", failed: "failed" }[state] || "";
+  b.className = "badge" + (state === "made" ? " ok" : "");
+  saveClips();
+}
+
+// marked clips are remembered per video, so a reload or coming back later doesn't lose them
+let clipsVideo = null;
+function saveClips() {
+  if (!clipsVideo) return;
+  const rows = clipRows().map(r => ({ start: r.querySelector(".start").value, end: r.querySelector(".end").value,
+                                      name: r.querySelector(".nm").value, made: r.dataset.made === "made" }))
+                         .filter(c => c.start || c.end);
+  try { rows.length ? localStorage.setItem("ytclip.clips." + clipsVideo, JSON.stringify(rows))
+                    : localStorage.removeItem("ytclip.clips." + clipsVideo); } catch (e) {}
+}
+function restoreClips(id) {
+  clipsVideo = null;  // don't save while swapping the list
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem("ytclip.clips." + id) || "[]"); } catch (e) {}
+  $("clips").innerHTML = "";
+  saved.forEach(c => { const r = addClip(c.start, c.end, c.name); if (c.made) setMade(r, "made"); });
+  if (!saved.length) addClip();
+  clipsVideo = id;
+  if (saved.length) flashStatus(`Restored ${saved.length} clip(s) you marked on this video before.`);
 }
 $("addClip").onclick = () => addClip();
 addClip();
@@ -358,7 +471,8 @@ addClip();
 // ---------- options (remembered between visits)
 const OPT_IDS = ["format", "height", "speed", "padding", "vertical", "mute", "fullDownload", "cookies",
                  "aMethod", "aCount", "aLength", "aKeywords", "aLang", "autoOnPaste", "aSkipIntro", "aSnap",
-                 "verticalMode", "captions", "capStyle", "capWords", "capPos", "capColor", "capLang", "aiTitles"];
+                 "verticalMode", "captions", "capStyle", "capWords", "capPos", "capColor", "capLang", "aiTitles",
+                 "mLen", "liveMake", "pinPlayer"];
 function saveOpts() {
   const o = {}; OPT_IDS.forEach(id => { const e = $(id); o[id] = e.type === "checkbox" ? e.checked : e.value; });
   try { localStorage.setItem("ytclip-opts", JSON.stringify(o)); } catch (e) {}
@@ -442,7 +556,7 @@ $("updateBtn").onclick = async () => {
 let currentJob = null, busy = false;
 function setBusy(on) {
   busy = on;
-  ["go", "findBtn", "autoBtn", "batchBtn"].forEach(id => $(id).disabled = on);
+  ["go", "mGo", "findBtn", "autoBtn", "batchBtn"].forEach(id => $(id).disabled = on);
   $("cancelBtn").hidden = !on;
 }
 async function api(path, body) {
@@ -525,9 +639,16 @@ $("go").onclick = async () => {
   const url = $("url").value.trim();
   if (!url) return showError($("goError"), "Paste a video link first.");
   const clips = [];
-  for (const [i, row] of [...document.querySelectorAll(".clip")].entries()) {
+  const filled = clipRows().filter(r => r.querySelector(".start").value.trim() || r.querySelector(".end").value.trim());
+  const made = filled.filter(r => r.dataset.made === "made" || r.dataset.made === "queued" || r.dataset.made === "making");
+  let todo = filled.filter(r => !made.includes(r));
+  if (!todo.length && made.length) {
+    if (!confirm(`All ${made.length} clip(s) were already made while you watched. Make them all again (e.g. with new options)?`)) return;
+    todo = filled;
+  }
+  for (const row of todo) {
+    const i = clipRows().indexOf(row);
     const start = row.querySelector(".start").value.trim(), end = row.querySelector(".end").value.trim();
-    if (!start && !end) continue;
     const s = parseTime(start);
     const e = end.startsWith("+") ? s + parseFloat(end.slice(1)) : parseTime(end);
     if (isNaN(s) || isNaN(e)) return showError($("goError"), `Clip ${i + 1}: couldn't read the times.`);
@@ -610,9 +731,9 @@ $("batchBtn").onclick = async () => {
   setBusy(false);
 };
 
-function renderResults(job, files, meta = {}) {
+function renderResults(job, files, meta = {}, append = false) {
   const box = $("results");
-  box.innerHTML = "";
+  if (!append) box.innerHTML = "";
   files.forEach(f => {
     const src = `/files/${job}/${encodeURIComponent(f)}`;
     const card = document.createElement("div");
@@ -641,6 +762,175 @@ function renderResults(job, files, meta = {}) {
     }
     box.appendChild(card);
   });
+}
+
+// ================================================================ watch & clip
+let pendingStart = null;          // time of "Mark start" waiting for an "End"
+const markedStack = [];           // rows created by marking, for Undo
+function replayLen() { const n = parseFloat($("mLen").value); return n >= 1 ? n : 30; }
+function hasPlayer() { return !!(player && player.getCurrentTime); }
+let statusMsg = "", statusUntil = 0;
+function flashStatus(msg) { statusMsg = msg; statusUntil = Date.now() + 3500; renderWatch(); }
+
+function markIn() {
+  if (!hasPlayer()) return;
+  pendingStart = currentTime();
+  flashStatus(`Start marked at ${fmt(pendingStart)} - press O (End) when the moment is over.`);
+}
+function finishClip(start, end) {
+  start = Math.max(0, start);
+  if (end - start < 0.5) return flashStatus("That clip would be shorter than half a second - not added.");
+  const row = addClip(fmt(start), fmt(end), "");
+  markedStack.push(row);
+  row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
+  flashStatus(`Clip ${clipRows().indexOf(row) + 1} added: ${fmt(start)} → ${fmt(end)} (${fmtDur(end - start)}).`);
+  if ($("liveMake").checked) queueLive(row);
+}
+function markOut() {
+  if (!hasPlayer()) return;
+  const now = currentTime();
+  if (pendingStart == null) return markLast();
+  if (now <= pendingStart) { flashStatus("The end must be after the start - play on a bit, or press I again."); return; }
+  const s = pendingStart; pendingStart = null;
+  finishClip(s, now);
+}
+function markLast() {
+  if (!hasPlayer()) return;
+  const now = currentTime();
+  pendingStart = null;
+  finishClip(now - replayLen(), now);
+}
+function undoMark() {
+  if (pendingStart != null) { pendingStart = null; return flashStatus("Start mark cancelled."); }
+  let row;
+  while ((row = markedStack.pop()) && !row.isConnected) {}
+  if (!row) return flashStatus("Nothing to undo.");
+  if (row.dataset.made === "making") { markedStack.push(row); return flashStatus("That clip is being made right now - remove it from the list afterwards."); }
+  const i = liveQueue.indexOf(row); if (i >= 0) liveQueue.splice(i, 1);
+  row.remove();
+  if (!clipRows().length) addClip();
+  saveClips();
+  flashStatus("Last clip removed.");
+}
+function seekBy(d) { if (hasPlayer()) player.seekTo(Math.max(0, currentTime() + d), true); }
+function togglePlay() {
+  if (!hasPlayer()) return;
+  player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo();
+}
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else $("watch").requestFullscreen().catch(() => {});
+}
+
+const WATCH_BUTTONS = { mIn: markIn, mOut: markOut, mLast: markLast, mBack: () => seekBy(-5), mFwd: () => seekBy(5),
+                        mPlay: togglePlay, mUndo: undoMark, mFull: toggleFull, mGo: () => $("go").click() };
+Object.entries(WATCH_BUTTONS).forEach(([id, fn]) => $(id).addEventListener("click", (e) => {
+  fn(); e.currentTarget.blur();  // keep keyboard shortcuts working after a click
+}));
+$("mLen").addEventListener("input", () => $("mLastN").textContent = replayLen());
+$("mLen").addEventListener("keydown", (e) => { if (e.key === "Enter") e.currentTarget.blur(); });
+
+const KEYS = { i: markIn, o: markOut, c: markLast, k: togglePlay, " ": togglePlay, j: () => seekBy(-5), l: () => seekBy(5),
+               arrowleft: () => seekBy(-1), arrowright: () => seekBy(1), z: undoMark, f: toggleFull };
+document.addEventListener("keydown", (e) => {
+  if (!hasPlayer() || $("videoBox").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  // typing in a text box must not trigger shortcuts; ticking a checkbox shouldn't disable them
+  if (t.closest && t.closest("input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]")) return;
+  if (e.key === " " && t.closest && t.closest("button, a, summary, input")) return;
+  const fn = KEYS[e.key.toLowerCase()];
+  if (!fn) return;
+  e.preventDefault();
+  fn();
+});
+// Clicking the video moves keyboard focus into YouTube's frame, where our shortcuts can't hear
+// keys. Hand focus straight back (the click itself still reaches the player).
+window.addEventListener("blur", () => setTimeout(() => {
+  const a = document.activeElement;
+  if (a && a.tagName === "IFRAME" && a.closest("#watch")) { a.blur(); window.focus(); }
+}, 0));
+
+// timeline + status, refreshed several times a second
+function renderWatch() {
+  const tl = $("timeline"), dur = duration();
+  const now = hasPlayer() ? currentTime() : 0;
+  tl.querySelectorAll(".seg").forEach(x => x.remove());
+  if (dur > 0) {
+    const pct = (t) => `${Math.min(100, Math.max(0, t / dur * 100))}%`;
+    clipRows().forEach((row, i) => {
+      const [s, e] = rowRange(row);
+      if (isNaN(s) || isNaN(e) || e <= s) return;
+      const seg = document.createElement("div");
+      seg.className = "seg" + (row.dataset.made === "made" ? " made" : "") + (s <= now && now <= e ? " sel" : "");
+      seg.style.left = pct(s); seg.style.width = `${(Math.min(e, dur) - s) / dur * 100}%`;
+      seg.title = `Clip ${i + 1}: ${fmt(s)} → ${fmt(e)}`;
+      tl.appendChild(seg);
+    });
+    if (pendingStart != null) {
+      const seg = document.createElement("div"); seg.className = "seg pending";
+      seg.style.left = pct(pendingStart); seg.style.width = `${Math.max(0, now - pendingStart) / dur * 100}%`;
+      tl.appendChild(seg);
+    }
+    $("tlHead").style.left = pct(now);
+  }
+  const n = clipRows().filter(r => { const [s, e] = rowRange(r); return e > s; }).length;
+  let msg;
+  if (pendingStart != null) msg = `● Recording from ${fmt(pendingStart)} - ${fmtDur(Math.max(0, now - pendingStart))} so far. Press O to end it.`;
+  else if (Date.now() < statusUntil) msg = statusMsg;
+  else msg = n ? `${n} clip(s) marked. Keep watching - I starts a clip, O ends it, C grabs the last ${replayLen()} s.`
+               : `While watching: I starts a clip, O ends it, C grabs the last ${replayLen()} s.`;
+  $("mStatus").textContent = msg;
+  $("mStatus").classList.toggle("rec", pendingStart != null);
+  $("mIn").classList.toggle("rec", pendingStart != null);
+  const todo = clipRows().filter(r => { const [s, e] = rowRange(r); return e > s && !r.dataset.made; }).length;
+  $("mGo").textContent = todo ? `✂ Make ${todo} clip${todo > 1 ? "s" : ""}` : "✂ Make clips";
+}
+setInterval(renderWatch, 200);
+$("mLastN").textContent = replayLen();
+$("timeline").addEventListener("click", (e) => {
+  const dur = duration(), r = e.currentTarget.getBoundingClientRect();
+  if (hasPlayer() && dur) player.seekTo((e.clientX - r.left) / r.width * dur, true);
+});
+
+// keep a small player pinned to the corner while scrolling down to the clips/options
+new IntersectionObserver(([entry]) => {
+  const w = $("watch"), slot = $("watchSlot");
+  const mini = !entry.isIntersecting && $("pinPlayer").checked && hasPlayer() && innerWidth >= 760 && !document.fullscreenElement;
+  if (mini && !w.classList.contains("mini")) { slot.style.height = slot.offsetHeight + "px"; w.classList.add("mini"); }
+  if (!mini && w.classList.contains("mini")) { w.classList.remove("mini"); slot.style.height = ""; }
+}, { threshold: 0 }).observe($("watchSlot"));
+$("pinPlayer").addEventListener("change", () => {
+  if (!$("pinPlayer").checked) { $("watch").classList.remove("mini"); $("watchSlot").style.height = ""; }
+});
+
+// "Make each clip right away": clips are made one after another in the background while you keep watching
+const liveQueue = [];
+let liveRunning = false;
+function queueLive(row) { setMade(row, "queued"); liveQueue.push(row); pumpLive(); }
+async function pumpLive() {
+  if (liveRunning) return;
+  liveRunning = true;
+  try {
+    while (liveQueue.length) {
+      while (busy) await new Promise(r => setTimeout(r, 500));  // let a running job finish first
+      const row = liveQueue.shift();
+      if (!row.isConnected || row.dataset.made !== "queued") continue;
+      const url = $("url").value.trim();
+      const [s, e] = rowRange(row);
+      setMade(row, "making");
+      setBusy(true);
+      try {
+        const { job } = await api("/api/clip", { url, clips: [{ start: fmt(s), end: fmt(e), name: row.querySelector(".nm").value.trim() }], ...clipOptions() });
+        const d = await waitJob(job, $("jobStatus"));
+        lastJob = job;
+        setMade(row, d.status === "done" && d.files.length ? "made" : "failed");
+        renderResults(job, d.files, d.meta || {}, true);
+        $("jobStatus").innerHTML = d.status === "done" ? `<span class="status-ok">✓ Clip ${clipRows().indexOf(row) + 1} ready</span>` : clipStatusText(d);
+      } catch (err) {
+        setMade(row, "failed"); showError($("goError"), err.message);
+      } finally { setBusy(false); }
+    }
+  } finally { liveRunning = false; }
 }
 </script>
 </body>

@@ -39,6 +39,26 @@ python app.py                       # web UI, opens your browser
 
 Your settings are remembered between visits.
 
+### Clip while you watch
+
+Load a video and just watch it in the app. When something worth keeping happens, press a key:
+
+| Key | Does |
+|---|---|
+| `I` | mark where a clip starts |
+| `O` | mark where it ends (without a start, it clips the last N seconds) |
+| `C` | clip the last N seconds you just watched (set N in the bar, 30 by default) |
+| `Z` | undo the last mark |
+| `K` / `Space` | play / pause |
+| `J` / `L` | back / forward 5 seconds (`←` / `→` for 1 second) |
+| `F` | full screen, keeping the clip buttons |
+
+- Each clip shows up on the timeline under the player and in the clip list. You can still edit its times.
+- Tick **Make each clip right away** to have clips made in the background while you keep watching.
+- When you scroll down, a small player stays pinned in the corner.
+- Your marks are saved for each video. Reloading the page, or loading the same video later, brings them back.
+- Some videos can't be played outside youtube.com. For those, type the times into the clip list instead.
+
 ## Captions, face tracking and AI titles
 
 - **Captions** use the video's YouTube captions, which have per-word timing. For local files or videos without captions, install the optional local transcriber and they're generated on your computer:
