@@ -244,6 +244,9 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(self.path.split("?", 1)[0])
         if path == "/api/config":
             return self.send_json(app_config())
+        if path == "/api/channels":
+            import channels
+            return self.send_json({**channels.listing(), **SCANNER.status()})
         if path == "/":
             body = INDEX_HTML.read_bytes()
             self.send_response(HTTPStatus.OK)
@@ -329,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
                         job["cancelled"] = True
                         job["proc"].terminate()
                 self.send_json({"ok": True})
+            elif self.path.startswith("/api/channels/"):
+                self.send_json(channels_api(self.path.rsplit("/", 1)[1], data))
             elif self.path == "/api/settings":
                 import aititles
                 if "anthropic_api_key" in data:
@@ -354,6 +359,42 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # yt-dlp errors etc.
             msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
             self.send_json({"error": msg}, HTTPStatus.BAD_GATEWAY)
+
+
+# ---------------------------------------------------------------- channels
+class _LazyScanner:
+    """channels.Scanner, created on first use (keeps startup fast)."""
+    _s = None
+
+    def get(self):
+        if self._s is None:
+            import channels
+            self._s = channels.Scanner()
+        return self._s
+
+    def status(self) -> dict:
+        return self.get().status()
+
+
+SCANNER = _LazyScanner()
+
+
+def channels_api(action: str, data: dict) -> dict:
+    import channels
+    if action == "add":
+        ch = channels.add_channel(str(data.get("channel", "")))
+        SCANNER.get().start(only=ch["url"])  # list its videos straight away
+    elif action == "remove":
+        channels.remove_channel(str(data.get("url", "")))
+    elif action == "scan":
+        SCANNER.get().start()
+    elif action == "settings":
+        channels.set_settings(data.get("settings") or {})
+    elif action == "video":
+        channels.set_status(str(data.get("id", "")), str(data.get("status", "")))
+    else:
+        raise ValueError("unknown action")
+    return {**channels.listing(), **SCANNER.status()}
 
 
 def app_config() -> dict:
@@ -394,6 +435,7 @@ def main(argv=None, open_browser=False):
         srv = ThreadingHTTPServer((a.host, 0), Handler)
     url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{srv.server_address[1]}"
     print(f"ytclip web UI running at {url}\nClips are saved in {JOBS_DIR}\nClose this window to quit.")
+    SCANNER.get().start_timer()  # re-check watched channels every few hours while open
     if a.open or open_browser:
         import webbrowser
         threading.Timer(0.5, webbrowser.open, args=(url,)).start()

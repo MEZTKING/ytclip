@@ -19,7 +19,7 @@ a = Analysis(
     pathex=["."],
     binaries=bins,
     datas=datas,
-    hiddenimports=["ytclip", "webui", "highlights", "captions", "facetrack", "aititles", "updater", "cv2", "anthropic"],
+    hiddenimports=["ytclip", "webui", "highlights", "captions", "facetrack", "aititles", "updater", "channels", "cv2", "anthropic"],
     excludes=["tkinter", "matplotlib", "PIL", "pytest", "faster_whisper", "torch"],
 )
 pyz = PYZ(a.pure)

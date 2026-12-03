@@ -129,6 +129,35 @@
   .clip .badge.ok { color: var(--ok); }
   .clip.flash { animation: flash 1s ease-out; }
   @keyframes flash { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } to { background: transparent; } }
+  /* channels */
+  .views { display: flex; gap: 6px; margin: -6px 0 16px; }
+  .views button { border-radius: 999px; padding: 6px 14px; }
+  .views button.on { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+  .views .count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 6px; border-radius: 999px;
+                  background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px;
+          padding: 3px 4px 3px 11px; font-size: 13px; background: var(--input); }
+  .chip .muted { font-size: 12px; }
+  .chip button { border: 0; background: transparent; padding: 2px 6px; border-radius: 999px; }
+  .vlist { display: grid; gap: 10px; margin-top: 12px; }
+  .vcard { display: grid; grid-template-columns: 176px 1fr auto; gap: 12px; padding: 10px; border: 1px solid var(--border);
+           border-radius: 10px; align-items: start; }
+  .vcard.dim { opacity: .55; }
+  .vcard .thumb { position: relative; display: block; aspect-ratio: 16/9; border-radius: 6px; overflow: hidden; background: #000; }
+  .vcard .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .vcard .thumb .dur { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.8); color: #fff;
+                       font-size: 11px; padding: 1px 5px; border-radius: 4px; }
+  .vtitle { font-weight: 600; line-height: 1.3; }
+  .vmeta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .moments { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+  .moments button { font-size: 12px; padding: 2px 8px; border-radius: 999px; }
+  .moments button b { color: var(--accent); font-weight: 600; margin-left: 4px; }
+  .vscore { text-align: center; min-width: 56px; }
+  .vscore .n { font-size: 22px; font-weight: 700; line-height: 1; }
+  .vscore .l { font-size: 11px; color: var(--muted); }
+  .vscore.hot .n { color: var(--accent); }
+  @media (max-width: 640px) { .vcard { grid-template-columns: 1fr auto; } .vcard .thumb { grid-column: 1 / -1; } }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
   .tabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   textarea { font: inherit; color: inherit; background: var(--input); border: 1px solid var(--border);
@@ -143,6 +172,57 @@
 <body>
 <main>
   <h1><span class="dot"></span>ytclip</h1>
+  <nav class="views" aria-label="Views">
+    <button type="button" id="viewClipBtn" class="on">✂ Clip a video</button>
+    <button type="button" id="viewChBtn">📺 Channels<span class="count" id="chCount" hidden></span></button>
+  </nav>
+
+  <div id="viewChannels" hidden>
+  <section>
+    <h2>Watched channels</h2>
+    <form id="chForm" class="row">
+      <input id="chInput" class="grow" type="text" placeholder="@channel, a channel link, or a playlist link" autocomplete="off" required>
+      <button class="primary" id="chAddBtn">+ Add channel</button>
+    </form>
+    <div id="chError" class="error" hidden></div>
+    <div id="chList" class="chips"></div>
+    <details style="margin-top:14px">
+      <summary>Settings</summary>
+      <div class="opts" style="margin-top:10px">
+        <label class="check"><input id="cs_auto_scan" type="checkbox"> Check automatically while the app is open</label>
+        <label>Check every
+          <select id="cs_interval_hours"><option value="1">hour</option><option value="3">3 hours</option><option value="6">6 hours</option><option value="12">12 hours</option><option value="24">day</option></select></label>
+        <label>Only videos from the last (days) <input id="cs_max_age_days" type="number" min="1" max="365"></label>
+        <label>Newest videos per channel <input id="cs_per_channel" type="number" min="1" max="50"></label>
+        <label>Skip videos shorter than (min) <input id="cs_min_minutes" type="number" min="0" max="600"></label>
+        <label>Moment length (sec) <input id="cs_clip_length" type="number" min="5" max="600"></label>
+        <label class="check"><input id="cs_include_streams" type="checkbox"> Include past live streams</label>
+      </div>
+      <p class="hint">Each video's “Most replayed” graph is read — nothing is downloaded. Brand-new videos don't have one yet; they're checked again later.</p>
+    </details>
+    <div class="row" style="margin-top:12px">
+      <button type="button" id="chScanBtn">↻ Check now</button>
+      <span id="chStatus" class="muted" style="font-size:13px"></span>
+    </div>
+    <div class="track" id="chTrack" hidden><div id="chFill"></div></div>
+  </section>
+
+  <section>
+    <h2>Clippable videos</h2>
+    <div class="row">
+      <label class="row" style="gap:6px;font-size:13px">Show
+        <select id="chShow"><option value="new">To review</option><option value="all">All</option><option value="dismissed">Hidden</option></select></label>
+      <label class="row" style="gap:6px;font-size:13px">Sort
+        <select id="chSort"><option value="score">Best moments first</option><option value="new">Newest first</option></select></label>
+      <label class="row" style="gap:6px;font-size:13px">Min score
+        <select id="chMin"><option value="0">any</option><option value="20">20+</option><option value="40">40+</option><option value="60">60+</option></select></label>
+    </div>
+    <p class="hint">Score = how much a video's most-replayed moment stands out from the rest of it (0-100). Click a moment to open the video there; <b>Review</b> puts the top moments in your clip list; <b>Clip now</b> makes them straight away with your current options.</p>
+    <div id="vList" class="vlist"></div>
+  </section>
+  </div>
+
+  <div id="viewClip">
 
   <section>
     <h2>1. Video</h2>
@@ -312,6 +392,7 @@
     <div class="track stage" id="stageTrack" hidden><div id="stageFill"></div></div>
     <div class="sub"><span id="progDetail"></span><span id="progEta"></span></div>
   </div>
+  </div>
   <footer>
     <span>Downloader: yt-dlp <strong id="ytdlpVer">…</strong></span>
     <button id="updateBtn" type="button" class="small">Check for updates</button>
@@ -362,9 +443,10 @@ function duration() { return (player && player.getDuration && player.getDuration
 setInterval(() => { if (player && player.getCurrentTime) $("vNow").textContent = fmt(player.getCurrentTime()); }, 250);
 
 // ---------- load video
-$("urlForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
+$("urlForm").addEventListener("submit", (e) => { e.preventDefault(); loadVideo(); });
+async function loadVideo() {
   const url = $("url").value.trim();
+  let ok = false;
   showError($("urlError"), "");
   $("loadBtn").disabled = true; $("loadBtn").textContent = "Loading…";
   try {
@@ -395,12 +477,14 @@ $("urlForm").addEventListener("submit", async (e) => {
       b.onclick = () => addClip(fmt(c.start), fmt(c.end), c.title);
       ch.appendChild(b);
     });
+    ok = true;
   } catch (err) {
     showError($("urlError"), err.message);
   } finally {
     $("loadBtn").disabled = false; $("loadBtn").textContent = "Load";
   }
-});
+  return ok;
+}
 
 // ---------- clip rows
 function addClip(start = "", end = "", name = "") {
@@ -921,6 +1005,174 @@ function renderWatch() {
   $("mGo").textContent = todo ? `✂ Make ${todo} clip${todo > 1 ? "s" : ""}` : "✂ Make clips";
 }
 setInterval(renderWatch, 200);
+
+// ================================================================ channels
+function showView(v) {
+  $("viewClip").hidden = v !== "clip"; $("viewChannels").hidden = v !== "channels";
+  $("viewClipBtn").classList.toggle("on", v === "clip"); $("viewChBtn").classList.toggle("on", v === "channels");
+  try { localStorage.setItem("ytclip.view", v); } catch (e) {}
+  if (v === "channels") refreshChannels();
+}
+$("viewClipBtn").onclick = () => showView("clip");
+$("viewChBtn").onclick = () => showView("channels");
+
+let ch = null, chTimer = null;
+const chApi = (action, body) => api("/api/channels/" + action, body);
+function ago(ts) {
+  if (!ts) return "never";
+  const s = Date.now() / 1000 - ts;
+  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
+}
+function uploadAgo(d) {
+  if (!d) return "";
+  const t = Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) / 1000;
+  const days = Math.floor((Date.now() / 1000 - t) / 86400);
+  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+function views(n) { return n == null ? "" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M views` : n >= 1e3 ? `${Math.round(n / 1e3)}K views` : `${n} views`; }
+function topMoments(v) {
+  const top = v.moments.length ? v.moments[0].score : 0;
+  return v.moments.filter(m => m.score >= Math.max(10, top * 0.3)).slice(0, 5);
+}
+
+async function refreshChannels(state) {
+  try { ch = state || await (await fetch("/api/channels")).json(); } catch (e) { return; }
+  renderChannels();
+  clearTimeout(chTimer);
+  // fast while a check runs; otherwise pick up the automatic checks now and then
+  chTimer = setTimeout(refreshChannels, ch.running ? 1500 : 60000);
+}
+
+function renderChannels() {
+  const n = ch.videos.filter(v => v.status === "new" && v.score != null && v.score >= 20).length;
+  $("chCount").hidden = !n; $("chCount").textContent = n;
+  // channel chips
+  const list = $("chList"); list.innerHTML = "";
+  if (!ch.channels.length) list.innerHTML = '<span class="muted" style="font-size:13px">No channels yet. Add one above - e.g. <code>@LinusTechTips</code>.</span>';
+  ch.channels.forEach(c => {
+    const chip = document.createElement("span"); chip.className = "chip";
+    const name = document.createElement("span"); name.textContent = c.name;
+    const when = document.createElement("span"); when.className = "muted"; when.textContent = "· checked " + ago(c.last_scan);
+    const x = document.createElement("button"); x.type = "button"; x.textContent = "✕"; x.title = "Stop watching " + c.name;
+    x.onclick = async () => { if (confirm(`Stop watching ${c.name}?`)) refreshChannels(await chApi("remove", { url: c.url })); };
+    chip.append(name, when, x); list.appendChild(chip);
+  });
+  // settings (don't overwrite a field the user is editing)
+  Object.entries(ch.settings).forEach(([k, v]) => {
+    const el = $("cs_" + k); if (!el || el === document.activeElement) return;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+  });
+  // status
+  $("chScanBtn").disabled = ch.running || !ch.channels.length;
+  $("chTrack").hidden = !ch.running;
+  if (ch.running) {
+    const p = ch.progress;
+    $("chStatus").textContent = p.total ? `Checking ${p.done + 1} of ${p.total}: ${p.label}` : (p.label || "Checking…");
+    $("chTrack").classList.toggle("indet", !p.total);
+    $("chFill").style.width = p.total ? `${(p.done / p.total) * 100}%` : "";
+  } else {
+    const left = ch.last_scan + ch.settings.interval_hours * 3600 - Date.now() / 1000;
+    const next = ch.settings.auto_scan && ch.last_scan
+      ? ` · next check ${left < 90 ? "soon" : left < 5400 ? `in ${Math.round(left / 60)} min` : `in ${Math.round(left / 3600)} h`}` : "";
+    $("chStatus").textContent = (ch.message ? ch.message + " " : "") + (ch.channels.length ? `Last checked ${ago(ch.last_scan)}${next}` : "");
+  }
+  renderVideos();
+}
+
+function renderVideos() {
+  const show = $("chShow").value, min = +$("chMin").value;
+  let vids = ch.videos.filter(v => show === "all" ? v.status !== "dismissed" : show === "dismissed" ? v.status === "dismissed" : v.status === "new");
+  vids = vids.filter(v => min === 0 || (v.score != null && v.score >= min));
+  if ($("chSort").value === "new") vids = [...vids].sort((a, b) => (b.upload_date || "").localeCompare(a.upload_date || "") || b.first_seen - a.first_seen);
+  const box = $("vList"); box.innerHTML = "";
+  if (!vids.length) {
+    box.innerHTML = `<p class="muted" style="margin:0">${ch.channels.length ? (ch.running ? "Checking…" : "Nothing here yet.") : "Add a channel to start."}</p>`;
+    return;
+  }
+  vids.forEach(v => box.appendChild(videoCard(v)));
+}
+
+function videoCard(v) {
+  const card = document.createElement("div");
+  card.className = "vcard" + (v.status === "dismissed" ? " dim" : "");
+  const thumb = document.createElement("a"); thumb.className = "thumb"; thumb.href = v.url; thumb.target = "_blank"; thumb.rel = "noopener";
+  thumb.title = "Open on YouTube";
+  const img = document.createElement("img"); img.loading = "lazy"; img.alt = ""; img.src = v.thumbnail;
+  const dur = document.createElement("span"); dur.className = "dur"; dur.textContent = v.duration ? fmtDur(v.duration) : "";
+  thumb.append(img, dur);
+
+  const body = document.createElement("div");
+  const title = document.createElement("div"); title.className = "vtitle"; title.textContent = v.title;
+  const meta = document.createElement("div"); meta.className = "vmeta";
+  meta.textContent = [v.channel, uploadAgo(v.upload_date), views(v.views), v.kind === "stream" ? "past live stream" : "",
+                      v.status === "clipped" ? "✓ opened" : ""].filter(Boolean).join(" · ");
+  const moments = document.createElement("div"); moments.className = "moments";
+  if (v.has_heatmap) {
+    v.moments.forEach(m => {
+      const b = document.createElement("button"); b.type = "button";
+      b.innerHTML = `${fmt(Math.round(m.start))}<b>+${m.score}</b>`;
+      b.title = `Open the video at ${fmt(m.start)} with this moment in the clip list`;
+      b.onclick = () => openFromChannel(v, [m], false, m.start);
+      moments.appendChild(b);
+    });
+  } else {
+    moments.innerHTML = '<span class="muted" style="font-size:12.5px">No “Most replayed” data yet - checked again later. Review it to find highlights from the audio instead.</span>';
+  }
+  const actions = document.createElement("div"); actions.className = "row";
+  const mk = (label, cls, fn, tip) => { const b = document.createElement("button"); b.type = "button"; b.className = "small " + cls; b.textContent = label; b.title = tip; b.onclick = fn; actions.appendChild(b); };
+  mk("Review", "", () => openFromChannel(v, topMoments(v), false), "Open the video with its top moments in the clip list");
+  if (v.has_heatmap) mk("⚡ Clip now", "primary", () => openFromChannel(v, topMoments(v), true), "Make the top moments now, with your current options");
+  if (v.status === "dismissed") mk("Unhide", "", () => setVideo(v, "new"), "Show it in the list again");
+  else mk("Hide", "", () => setVideo(v, "dismissed"), "Not interested");
+  body.append(title, meta, moments, actions);
+
+  const sc = document.createElement("div"); sc.className = "vscore" + (v.score >= 50 ? " hot" : "");
+  sc.title = "How much the most-replayed moment stands out from the rest of the video";
+  sc.innerHTML = v.score == null ? '<div class="n">–</div><div class="l">no data</div>' : `<div class="n">${v.score}</div><div class="l">score</div>`;
+  card.append(thumb, body, sc);
+  return card;
+}
+async function setVideo(v, status) { refreshChannels(await chApi("video", { id: v.id, status })); }
+
+async function openFromChannel(v, moments, makeNow, seekTo) {
+  showView("clip");
+  $("url").value = v.url;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!await loadVideo()) return;
+  if (moments.length) {
+    // put the moments in the clip list (keeps any clips you already marked on this video)
+    const have = new Set(clipRows().map(r => r.querySelector(".start").value + "|" + r.querySelector(".end").value));
+    moments.forEach(m => { const s = fmt(m.start), e = fmt(m.end); if (!have.has(s + "|" + e)) addClip(s, e, ""); });
+  } else if (!v.has_heatmap) {
+    $("jobStatus").textContent = "This video has no replay data yet - use Find highlights (audio) or watch and mark clips.";
+  }
+  if (seekTo != null && player && player.seekTo) setTimeout(() => { player.seekTo(seekTo, true); player.playVideo(); }, 800);
+  chApi("video", { id: v.id, status: "clipped" }).then(refreshChannels).catch(() => {});
+  if (makeNow) $("go").click();
+}
+
+$("chForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showError($("chError"), "");
+  $("chAddBtn").disabled = true; $("chAddBtn").textContent = "Adding…";
+  try { refreshChannels(await chApi("add", { channel: $("chInput").value })); $("chInput").value = ""; }
+  catch (err) { showError($("chError"), err.message); }
+  finally { $("chAddBtn").disabled = false; $("chAddBtn").textContent = "+ Add channel"; }
+});
+$("chScanBtn").onclick = async () => refreshChannels(await chApi("scan"));
+["chShow", "chSort", "chMin"].forEach(id => $(id).addEventListener("change", () => {
+  try { localStorage.setItem("ytclip." + id, $(id).value); } catch (e) {} renderVideos(); }));
+["chShow", "chSort", "chMin"].forEach(id => { try { const v = localStorage.getItem("ytclip." + id); if (v) $(id).value = v; } catch (e) {} });
+document.querySelectorAll("[id^=cs_]").forEach(el => el.addEventListener("change", async () => {
+  const settings = {};
+  document.querySelectorAll("[id^=cs_]").forEach(x => settings[x.id.slice(3)] = x.type === "checkbox" ? x.checked : +x.value);
+  try { refreshChannels(await chApi("settings", { settings })); } catch (err) { showError($("chError"), err.message); }
+}));
+(function initView() {
+  let v = "clip"; try { v = localStorage.getItem("ytclip.view") || "clip"; } catch (e) {}
+  showView(v);
+  if (v !== "channels") refreshChannels();  // for the new-videos counter
+})();
 syncMethod();
 $("mLastN").textContent = replayLen();
 $("timeline").addEventListener("click", (e) => {

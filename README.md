@@ -59,6 +59,28 @@ Load a video and just watch it in the app. When something worth keeping happens,
 - Your marks are saved for each video. Reloading the page, or loading the same video later, brings them back.
 - Some videos can't be played outside youtube.com. For those, type the times into the clip list instead.
 
+### Channels: find clippable videos automatically
+
+Open the **📺 Channels** tab and add channels by `@handle`, channel link or playlist link.
+
+- **What gets checked:** the newest uploads and past live streams, every few hours while the app is open. You can also click **Check now**.
+- **How videos are scored:** each video's "Most replayed" graph is read, so nothing is downloaded. The score is how much the best moment stands out from the rest of the video, from 0 to 100.
+- **What you get:** a ranked list with each video's top moments and their times.
+  - Click a moment to open the video right there.
+  - **Review** puts the top moments in your clip list.
+  - **⚡ Clip now** makes them straight away with your current options.
+  - **Hide** removes videos you don't care about.
+- **Brand-new videos:** they have no replay data yet, so they're checked again on later scans.
+- **Settings:** how often to check, how far back to look, videos per channel, the minimum length (skips Shorts), whether to include streams, and moment length.
+
+From the command line, when running from source:
+
+```bash
+python channels.py add @SomeChannel
+python channels.py scan
+python channels.py list
+```
+
 ### Long videos (streams, podcasts, 4-hour VODs)
 
 - **Clips download only their part of the video.** A 30-second clip from a 4-hour stream downloads about 30 seconds of video.
