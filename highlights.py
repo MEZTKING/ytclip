@@ -22,6 +22,7 @@ from array import array
 from pathlib import Path
 
 import yt_dlp
+from yt_dlp.utils import download_range_func
 
 METHODS = ["auto", "heatmap", "audio", "keywords", "chapters"]
 
@@ -33,13 +34,13 @@ def _log(msg: str, log=print):
 
 # ---------------------------------------------------------------- picking
 def pick_windows(series: list[tuple[float, float]], step: float, length: float, count: int,
-                 total: float, min_gap: float = 5.0) -> list[tuple[float, float, float]]:
+                 total: float, min_gap: float = 5.0, lo: float = 0.0) -> list[tuple[float, float, float]]:
     """Given an evenly spaced score series [(t, score)], return up to `count`
     non-overlapping windows (start, end, score) of `length` seconds with the
     highest average score, sorted by start time."""
-    if not series or total <= 0:
+    if not series or total <= lo:
         return []
-    length = min(length, total)
+    length = min(length, total - lo)
     width = max(1, round(length / step))
     vals = [v for _, v in series]
     # prefix sums for O(1) window means
@@ -53,7 +54,7 @@ def pick_windows(series: list[tuple[float, float]], step: float, length: float, 
     cands.sort(reverse=True)
     picked: list[tuple[float, float, float]] = []
     for score, start in cands:
-        start = max(0.0, min(start, total - length))
+        start = max(lo, min(start, total - length))
         end = start + length
         if all(end + min_gap <= s or start >= e + min_gap for s, e, _ in picked):
             picked.append((start, end, score))
@@ -98,30 +99,55 @@ def heatmap_series(info: dict, step: float = 0.5) -> list[tuple[float, float]]:
     return out
 
 
+def restrict(series: list[tuple[float, float]], window) -> list[tuple[float, float]]:
+    if not window:
+        return series
+    a, b = window
+    return [(t, v) for t, v in series if a <= t < b]
+
+
+def bounds(info: dict, window, fallback_total: float = 0.0) -> tuple[float, float]:
+    """(lo, hi) of the part of the video being searched."""
+    total = float(info.get("duration") or fallback_total or 0)
+    if not window:
+        return 0.0, total
+    a, b = window
+    return max(0.0, a), min(total, b) if (b and total) else (b or total)
+
+
 def to_clips(picks, prefix: str, scale: float = 100) -> list[dict]:
     return [{"start": round(s, 2), "end": round(e, 2), "name": f"{prefix}_{i}", "score": round(sc * scale)}
             for i, (s, e, sc) in enumerate(picks, 1)]
 
 
 # ---------------------------------------------------------------- heatmap
-def from_heatmap(info: dict, count: int, length: float, skip_intro=None, log=print) -> list[dict]:
+def from_heatmap(info: dict, count: int, length: float, skip_intro=None, log=print, window=None) -> list[dict]:
     series = heatmap_series(info)
     if not series:
         return []
     total = float(info.get("duration") or series[-1][0])
-    series = dampen_intro(series, intro_cutoff(total, skip_intro))
-    picks = pick_windows(series, 0.5, length, count, total)
+    series = restrict(dampen_intro(series, intro_cutoff(total, skip_intro)), window)
+    lo, hi = bounds(info, window, total)
+    picks = pick_windows(series, 0.5, length, count, hi, lo=lo)
     _log(f"   found {len(picks)} highlight(s) from 'Most replayed' data", log)
     return to_clips(picks, "replayed")
 
 
 # ---------------------------------------------------------------- audio
-def _download_audio(url: str, tmp: Path, ydl_opts: dict) -> Path:
+def _download_audio(url: str, tmp: Path, ydl_opts: dict, info: dict | None = None, window=None) -> Path:
     # loudness analysis doesn't need quality: the smallest audio stream keeps long videos fast
     opts = {**ydl_opts, "format": "worstaudio[abr>=32]/worstaudio/bestaudio/worst",
             "outtmpl": str(tmp / "audio.%(ext)s")}
+    if window:  # only the part being searched
+        opts["download_ranges"] = download_range_func(None, [window])
     with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+        if info and (info.get("formats") or info.get("url")):
+            try:  # reuse the already-fetched info instead of reading the page again
+                ydl.process_ie_result(yt_dlp.YoutubeDL.sanitize_info(info), download=True)
+            except yt_dlp.utils.DownloadError:
+                ydl.download([url])
+        else:
+            ydl.download([url])
     files = [f for f in tmp.glob("audio.*") if not f.name.endswith(".part")]
     if not files:
         raise RuntimeError("audio download produced no file")
@@ -129,7 +155,8 @@ def _download_audio(url: str, tmp: Path, ydl_opts: dict) -> Path:
 
 
 def loudness_series(path: Path, step: float = 0.5, rate: int = 4000, total: float = 0,
-                    progress=None) -> list[tuple[float, float]]:
+                    progress=None, offset: float = 0.0, seek: tuple[float, float] | None = None
+                    ) -> list[tuple[float, float]]:
     """Decode audio to mono PCM with ffmpeg and return [(t, loudness_dB)] buckets.
     Reads in big chunks (a minute at a time) and uses numpy when available, so
     multi-hour videos take seconds rather than minutes."""
@@ -137,11 +164,13 @@ def loudness_series(path: Path, step: float = 0.5, rate: int = 4000, total: floa
         import numpy as np
     except ImportError:
         np = None
-    proc = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+    cut = ["-ss", f"{seek[0]:.3f}", "-t", f"{seek[1] - seek[0]:.3f}"] if seek else []
+    proc = subprocess.Popen(["ffmpeg", "-v", "error", *cut, "-i", str(path), "-vn", "-ac", "1",
                              "-ar", str(rate), "-f", "s16le", "-"], stdout=subprocess.PIPE)
     per = int(rate * step)                # samples per bucket
     chunk = per * 120                     # 60 s of audio per read
     out, t = [], 0.0
+    t0 = offset  # times are reported relative to the whole video
     while True:
         buf = proc.stdout.read(chunk * 2)
         if len(buf) < 4:
@@ -152,10 +181,10 @@ def loudness_series(path: Path, step: float = 0.5, rate: int = 4000, total: floa
             n = len(a) // per
             if n:
                 rms = np.sqrt((a[: n * per].reshape(n, per) ** 2).mean(axis=1))
-                out += [(t + i * step, float(v)) for i, v in enumerate(20 * np.log10(rms + 1.0))]
+                out += [(t0 + t + i * step, float(v)) for i, v in enumerate(20 * np.log10(rms + 1.0))]
             rest = a[n * per:]
             if len(rest):
-                out.append((t + n * step, float(20 * np.log10(np.sqrt((rest ** 2).mean()) + 1.0))))
+                out.append((t0 + t + n * step, float(20 * np.log10(np.sqrt((rest ** 2).mean()) + 1.0))))
             t += len(a) / rate
         else:
             a = array("h")
@@ -163,7 +192,7 @@ def loudness_series(path: Path, step: float = 0.5, rate: int = 4000, total: floa
             for i in range(0, len(a), per):
                 seg = a[i:i + per]
                 rms = math.sqrt(sum(x * x for x in seg) / len(seg))
-                out.append((t, 20 * math.log10(rms + 1.0)))  # dB-ish, >= 0
+                out.append((t0 + t, 20 * math.log10(rms + 1.0)))  # dB-ish, >= 0
                 t += len(seg) / rate
         if progress and total:
             progress(0.5 + 0.5 * min(1.0, t / total), f"analysing audio: {t / 60:.0f} of {total / 60:.0f} min")
@@ -172,40 +201,55 @@ def loudness_series(path: Path, step: float = 0.5, rate: int = 4000, total: floa
 
 
 def audio_energy(source: str | Path, ydl_opts: dict, log=print, total: float = 0,
-                 progress=None) -> list[tuple[float, float]]:
-    """Normalised 0..1 'energy above typical level' per 0.5 s."""
+                 progress=None, info: dict | None = None, window=None) -> list[tuple[float, float]]:
+    """Normalised 0..1 'energy above typical level' per 0.5 s.
+    With a window (start, end) only that part of the audio is downloaded and analysed."""
+    if window:
+        window = (math.floor(window[0] * 2) / 2, window[1])  # keep the 0.5 s grid aligned
+    span = (window[1] - window[0]) if window else total
     with tempfile.TemporaryDirectory(prefix="ytclip_audio_") as tmp:
         p = Path(source)
-        if not p.is_file():
-            _log("   downloading audio for analysis...", log)
+        if p.is_file():
+            seek, offset = window, (window[0] if window else 0.0)
+        else:
+            what = f"{span / 60:.0f} min of audio" if window else "audio"
+            _log(f"   downloading {what} for analysis...", log)
             if progress:  # first half of the bar: download (yt-dlp hooks report into it)
-                progress(0.0, "downloading audio")
-            p = _download_audio(str(source), Path(tmp), ydl_opts)
+                progress(0.0, f"downloading {what}")
+            p = _download_audio(str(source), Path(tmp), ydl_opts, info, window)
+            seek, offset = None, (window[0] if window else 0.0)
         _log("   analysing audio...", log)
-        series = loudness_series(p, total=total, progress=progress)
+        series = loudness_series(p, total=span, progress=progress, offset=offset, seek=seek)
+        if window:
+            series = restrict(series, window)
     if not series:
         return []
     base = sorted(v for _, v in series)[len(series) // 2]
     return normalise([(t, max(0.0, v - base)) for t, v in series])
 
 
-def from_audio(series, info: dict, count: int, length: float, skip_intro=0.0, log=print) -> list[dict]:
+def from_audio(series, info: dict, count: int, length: float, skip_intro=0.0, log=print, window=None) -> list[dict]:
     if not series:
         return []
     total = float(info.get("duration") or series[-1][0])
     series = dampen_intro(series, intro_cutoff(total, skip_intro))
-    picks = pick_windows(series, 0.5, length, count, total)
+    lo, hi = bounds(info, window, total)
+    picks = pick_windows(series, 0.5, length, count, hi, lo=lo)
     _log(f"   found {len(picks)} loud/energetic section(s)", log)
     return to_clips(picks, "highlight")
 
 
 def from_blend(hm, au, info: dict, count: int, length: float, skip_intro=None,
-               w_heatmap: float = 0.65, log=print) -> list[dict]:
-    n = min(len(hm), len(au))
-    series = [(hm[i][0], w_heatmap * hm[i][1] + (1 - w_heatmap) * au[i][1]) for i in range(n)]
+               w_heatmap: float = 0.65, log=print, window=None) -> list[dict]:
+    audio_at = {round(t * 2): v for t, v in au}  # match the two series by time, not position
+    series = [(t, w_heatmap * v + (1 - w_heatmap) * audio_at[round(t * 2)])
+              for t, v in restrict(hm, window) if round(t * 2) in audio_at]
+    if not series:
+        return []
     total = float(info.get("duration") or series[-1][0])
     series = dampen_intro(series, intro_cutoff(total, skip_intro))
-    picks = pick_windows(series, 0.5, length, count, total)
+    lo, hi = bounds(info, window, total)
+    picks = pick_windows(series, 0.5, length, count, hi, lo=lo)
     _log(f"   found {len(picks)} highlight(s) (replays + audio)", log)
     return to_clips(picks, "best")
 
@@ -216,7 +260,7 @@ def _norm(w: str) -> str:
 
 
 def from_keywords(words: list, info: dict, keywords: list[str], count: int, length: float,
-                  log=print) -> list[dict]:
+                  log=print, window=None) -> list[dict]:
     phrases = [[_norm(t) for t in k.split() if _norm(t)] for k in keywords]
     phrases = [p for p in phrases if p]
     if not phrases:
@@ -224,6 +268,9 @@ def from_keywords(words: list, info: dict, keywords: list[str], count: int, leng
     if not words:
         raise RuntimeError("no captions available for this video in that language")
     total = float(info.get("duration") or words[-1].end)
+    lo, total = bounds(info, window, total)
+    if window:
+        words = [w for w in words if lo <= w.start < total]
     toks = [_norm(w.text) for w in words]
     hits: list[tuple[float, str]] = []
     for i in range(len(toks)):
@@ -233,7 +280,7 @@ def from_keywords(words: list, info: dict, keywords: list[str], count: int, leng
     hits.sort()
     clips: list[dict] = []
     for s, k in hits:
-        start = max(0.0, s - length * 0.3)
+        start = max(lo, s - length * 0.3)
         end = min(total, start + length)
         if clips and start < clips[-1]["end"]:
             if end - clips[-1]["start"] <= length * 2:  # merge nearby mentions (capped)
@@ -251,11 +298,16 @@ def from_keywords(words: list, info: dict, keywords: list[str], count: int, leng
 
 
 # ---------------------------------------------------------------- chapters
-def from_chapters(info: dict, count: int, length: float | None, log=print) -> list[dict]:
+def from_chapters(info: dict, count: int, length: float | None, log=print, window=None) -> list[dict]:
     out = []
-    for c in (info.get("chapters") or [])[:count]:
-        end = c["end_time"] if not length else min(c["end_time"], c["start_time"] + length)
-        out.append({"start": c["start_time"], "end": end, "name": c["title"], "score": None})
+    lo, hi = bounds(info, window)
+    chs = [c for c in (info.get("chapters") or []) if not window or (c["end_time"] > lo and c["start_time"] < hi)]
+    for c in chs[:count]:
+        start = max(c["start_time"], lo) if window else c["start_time"]
+        end = c["end_time"] if not length else min(c["end_time"], start + length)
+        if window:
+            end = min(end, hi)
+        out.append({"start": start, "end": end, "name": c["title"], "score": None})
     _log(f"   using {len(out)} chapter(s)", log)
     return out
 
@@ -276,12 +328,23 @@ def snap_to_quiet(series, start: float, end: float, total: float, reach: float =
 def suggest(source: str, info: dict, method: str = "auto", count: int = 5, length: float = 30,
             keywords: list[str] | None = None, ydl_opts: dict | None = None, lang: str = "en",
             skip_intro: float | None = None, snap: bool = True, words: list | None = None,
-            log=print, progress=None) -> list[dict]:
-    """Return a list of {start, end, name, score} suggestions."""
+            log=print, progress=None, window: tuple[float, float | None] | None = None) -> list[dict]:
+    """Return a list of {start, end, name, score} suggestions.
+    window=(start, end) limits the search to that part of the video (end None = to the end);
+    for long videos only that part of the audio is downloaded."""
     ydl_opts = ydl_opts or {"quiet": True, "no_warnings": True, "noprogress": True}
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}")
     is_url = not Path(str(source)).is_file()
+    duration = float(info.get("duration") or 0)
+    if window:
+        a, b = window
+        b = duration if b is None else (min(b, duration) if duration else b)
+        if b is None or b <= a:
+            raise ValueError("the search range is empty")
+        window = (max(0.0, a), b)
+        if length > b - window[0]:
+            length = b - window[0]
 
     def get_words():
         nonlocal words
@@ -297,25 +360,25 @@ def suggest(source: str, info: dict, method: str = "auto", count: int = 5, lengt
     au = None
     if method == "auto":
         hm = heatmap_series(info)
-        au = audio_energy(source, ydl_opts, log, float(info.get("duration") or 0), progress)
-        res = (from_blend(hm, au, info, count, length, skip_intro, log=log) if hm
-               else from_audio(au, info, count, length, skip_intro if skip_intro is not None else 0, log))
+        au = audio_energy(source, ydl_opts, log, duration, progress, info, window)
+        res = (from_blend(hm, au, info, count, length, skip_intro, log=log, window=window) if hm
+               else from_audio(au, info, count, length, skip_intro if skip_intro is not None else 0, log, window))
         if not hm:
             _log("   (no 'Most replayed' data for this video - used audio only)", log)
     elif method == "heatmap":
-        res = from_heatmap(info, count, length, skip_intro, log)
+        res = from_heatmap(info, count, length, skip_intro, log, window)
         if not res:
             raise RuntimeError("this video has no 'Most replayed' data; try auto, audio or keywords")
     elif method == "audio":
-        au = audio_energy(source, ydl_opts, log, float(info.get("duration") or 0), progress)
-        res = from_audio(au, info, count, length, skip_intro if skip_intro is not None else 0, log)
+        au = audio_energy(source, ydl_opts, log, duration, progress, info, window)
+        res = from_audio(au, info, count, length, skip_intro if skip_intro is not None else 0, log, window)
     elif method == "keywords":
         _log("   fetching captions...", log)
-        res = from_keywords(get_words(), info, keywords or [], count, length, log)
+        res = from_keywords(get_words(), info, keywords or [], count, length, log, window)
     else:
-        res = from_chapters(info, count, length, log)
+        res = from_chapters(info, count, length, log, window)
         if not res:
-            raise RuntimeError("this video has no chapters")
+            raise RuntimeError("this video has no chapters" + (" in that range" if window else ""))
         return res
 
     if snap and res:

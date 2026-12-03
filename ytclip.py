@@ -25,6 +25,7 @@ from __future__ import annotations
 __version__ = "1.1.0"
 
 import argparse
+import concurrent.futures
 import json
 import re
 import threading
@@ -167,6 +168,13 @@ class Progress:
 
 
 PROGRESS = Progress(False)
+_THREAD = threading.local()  # .clip = which clip a background download thread is fetching
+
+
+def _is_current(clip_no: int | None) -> bool:
+    """Clips are downloaded ahead in the background; only the clip being worked on
+    (or a non-clip download) may move the progress bar."""
+    return not clip_no or PROGRESS.phase != "clips" or clip_no == PROGRESS.clip
 
 
 def _fmt_bytes(n: float | None) -> str:
@@ -180,7 +188,7 @@ def _fmt_bytes(n: float | None) -> str:
 
 def _ydl_hook(d: dict) -> None:
     """yt-dlp progress hook -> PROGRESS."""
-    if d.get("status") != "downloading":
+    if d.get("status") != "downloading" or not _is_current(getattr(_THREAD, "clip", None)):
         return
     total = d.get("total_bytes") or d.get("total_bytes_estimate")
     done = d.get("downloaded_bytes") or 0
@@ -224,7 +232,7 @@ def _format_selector(args) -> str:
             f"b[height<={h}]/bv*+ba/b")
 
 
-def _ytdl(url: str, dest_stem: Path, args, extra: dict) -> Path:
+def _ytdl(url: str, dest_stem: Path, args, extra: dict, info: dict | None = None) -> Path:
     for old in dest_stem.parent.glob(dest_stem.name + ".*"):
         old.unlink()
     opts = {
@@ -237,7 +245,12 @@ def _ytdl(url: str, dest_stem: Path, args, extra: dict) -> Path:
     if args.format != "mp3":
         opts["merge_output_format"] = "mp4"
     with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+        if info and (info.get("formats") or info.get("url")):
+            # reuse the info we already have: no re-reading the YouTube page and
+            # re-solving its player for every clip (that was most of the per-clip wait)
+            ydl.process_ie_result(yt_dlp.YoutubeDL.sanitize_info(info), download=True)
+        else:
+            ydl.download([url])
     files = [f for f in dest_stem.parent.glob(dest_stem.name + ".*")
              if not f.name.endswith((".part", ".ytdl"))]
     if not files:
@@ -258,7 +271,8 @@ def estimate_bitrate(info: dict | None, args) -> float:
     return kbps * 1000 / 8
 
 
-def download_section(url: str, clip: Clip, dest_stem: Path, args, info: dict | None = None) -> Path:
+def download_section(url: str, clip: Clip, dest_stem: Path, args, info: dict | None = None,
+                     clip_no: int | None = None) -> Path:
     """Download just [start, end] of the video (fast path). Returns the file path.
     yt-dlp can't report progress for ranged downloads, so watch the file grow and
     compare with the size expected from the stream's bitrate."""
@@ -268,7 +282,10 @@ def download_section(url: str, clip: Clip, dest_stem: Path, args, info: dict | N
     def watch():
         t0 = time.time()
         while not stop.wait(0.5):
-            size = sum(f.stat().st_size for f in dest_stem.parent.glob(dest_stem.name + "*") if f.is_file())
+            if not _is_current(clip_no):
+                t0 = time.time()  # downloading ahead: measure speed from when it's shown
+                continue
+            size = sum(f.stat().st_size for f in dest_stem.parent.glob(dest_stem.name + ".*") if f.is_file())
             el = time.time() - t0
             if not size:  # ffmpeg is still connecting / seeking into the video
                 PROGRESS.update(None, f"connecting and seeking to {fmt_time(clip.start)}… {el:.0f}s")
@@ -278,18 +295,34 @@ def download_section(url: str, clip: Clip, dest_stem: Path, args, info: dict | N
                             + (f" · {_fmt_bytes(size / el)}/s" if el > 1 else ""))
     th = threading.Thread(target=watch, daemon=True)
     th.start()
+    _THREAD.clip = clip_no
+    extra = {"download_ranges": download_range_func(None, [(clip.start, clip.end)]),
+             "force_keyframes_at_cuts": True}  # frame-accurate cuts
     try:
-        return _ytdl(url, dest_stem, args, {
-            "download_ranges": download_range_func(None, [(clip.start, clip.end)]),
-            "force_keyframes_at_cuts": True,  # frame-accurate cuts
-        })
+        try:
+            return _ytdl(url, dest_stem, args, extra, info)
+        except yt_dlp.utils.DownloadError:
+            if not info or local_source(url):
+                raise
+            # stream links expire after a few hours (long jobs on long videos): get fresh ones
+            return _ytdl(url, dest_stem, args, extra)
     finally:
         stop.set()
+        _THREAD.clip = None
 
 
-def download_full(url: str, dest_stem: Path, args) -> Path:
+def local_source(url: str) -> bool:
+    return Path(url).expanduser().is_file()
+
+
+def download_full(url: str, dest_stem: Path, args, info: dict | None = None) -> Path:
     """Download the whole video with yt-dlp's native downloader (fallback path)."""
-    return _ytdl(url, dest_stem, args, {})
+    try:
+        return _ytdl(url, dest_stem, args, {}, info)
+    except yt_dlp.utils.DownloadError:
+        if not info:
+            raise
+        return _ytdl(url, dest_stem, args, {})
 
 
 def cut_local(src: Path, clip: Clip, dest: Path, args) -> Path:
@@ -465,6 +498,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--lang", default="en", help="caption language (keywords, captions, snapping)")
     g.add_argument("--skip-intro", type=float, default=None,
                    help="seconds at the start to avoid (default: automatic, ~4%% of the video, max 20 s)")
+    g.add_argument("--search-from", metavar="TIME",
+                   help="only look for highlights after this time (long videos: only this part is analysed)")
+    g.add_argument("--search-to", metavar="TIME", help="only look for highlights before this time")
     g.add_argument("--no-snap", action="store_true",
                    help="don't move clip edges to pauses in speech / quiet moments")
     g.add_argument("--list-only", action="store_true",
@@ -508,7 +544,10 @@ def main(argv=None) -> int:
         local = None
         print("Fetching video info...", file=sys.stderr if args.list_only else sys.stdout)
         PROGRESS.set_phase("info", "fetching video info")
-        info = get_info(args.url, args)
+        try:
+            info = get_info(args.url, args)
+        except yt_dlp.utils.DownloadError as e:
+            sys.exit(f"couldn't load the video: {str(e).replace('ERROR: ', '')[:300]}")
     title, total = info.get("title", "video"), info.get("duration") or 0
     chapters = info.get("chapters") or []
 
@@ -559,12 +598,20 @@ def main(argv=None) -> int:
         print(f"Finding highlights ({args.method})...", file=sys.stderr if args.list_only else sys.stdout)
         PROGRESS.set_phase("analyse", "finding highlights")
         log = (lambda m: print(m, file=sys.stderr)) if args.list_only else print
+        window = None
+        if args.search_from or args.search_to:
+            w0 = parse_time(args.search_from) if args.search_from else 0.0
+            w1 = parse_time(args.search_to) if args.search_to else float(total or 0) or None
+            if w1 is not None and w1 - w0 < 1:
+                sys.exit("--search-to must be after --search-from")
+            window = (w0, w1)
+            print(f"   only searching {fmt_time(w0)} - {fmt_time(w1) if w1 else 'end'}", file=out_stream)
         try:
             found = highlights.suggest(str(local or args.url), info, args.method, args.auto, args.length,
                                        (args.keywords or "").split(","), base_opts(args), args.lang,
                                        skip_intro=args.skip_intro, snap=not args.no_snap,
                                        words=get_words() if (not args.no_snap or args.method == "keywords") else [],
-                                       log=log, progress=PROGRESS.update)
+                                       log=log, progress=PROGRESS.update, window=window)
         except (ValueError, RuntimeError, yt_dlp.utils.DownloadError) as e:
             sys.exit(f"auto mode failed: {e}")
         if not found:
@@ -596,54 +643,79 @@ def main(argv=None) -> int:
     to_title: list[dict] = []
     full_video: Path | None = local  # cached full video (local file or fallback download)
     use_fallback = args.full_download or local is not None
+    # Downloading a section means opening a connection and seeking into the video, which
+    # takes a few seconds on long videos. Fetch the next clips in the background while the
+    # current one is being encoded.
+    ahead = 3
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=ahead, thread_name_prefix="dl")
+    futures: dict[int, concurrent.futures.Future] = {}
+
+    def prefetch(first: int) -> None:
+        for j in range(first, min(len(clips), first + ahead)):
+            if j not in futures and not use_fallback:
+                futures[j] = pool.submit(download_section, args.url, clips[j],
+                                         Path(tmp) / f"part{j + 1:03d}", args, info, j + 1)
+
+    def stop_prefetch() -> None:
+        for f in futures.values():
+            f.cancel()
+        futures.clear()
+
     with tempfile.TemporaryDirectory(prefix="ytclip_") as tmp:
-        for i, c in enumerate(clips, 1):
-            PROGRESS.start_clip(i, len(clips))
-            label = f"[{i}/{len(clips)}] {fmt_time(c.start)} -> {fmt_time(c.end)} ({c.duration:.1f}s)"
-            print(label + (f"  {c.name}" if c.name else ""))
-            if single_file:
-                dest = out
-            else:
-                base = slug(c.name) if c.name else \
-                    f"{slug(title, 40)}_{int(c.start)}-{int(c.end)}"
-                dest = out_dir / f"{base}.{args.format}"
-            try:
-                raw = None
-                if not use_fallback:
-                    try:
-                        PROGRESS.set_stage("download", "downloading")
-                        raw = download_section(args.url, c, Path(tmp) / f"part{i}", args, info)
-                    except yt_dlp.utils.DownloadError:
-                        print("   section download blocked; falling back to full download + local cut")
-                        use_fallback = True
-                if raw is None:
-                    if full_video is None:
-                        print("   downloading full video (once, reused for all clips)...")
+        try:
+            for i, c in enumerate(clips, 1):
+                PROGRESS.start_clip(i, len(clips))
+                label = f"[{i}/{len(clips)}] {fmt_time(c.start)} -> {fmt_time(c.end)} ({c.duration:.1f}s)"
+                print(label + (f"  {c.name}" if c.name else ""))
+                if single_file:
+                    dest = out
+                else:
+                    base = slug(c.name) if c.name else \
+                        f"{slug(title, 40)}_{int(c.start)}-{int(c.end)}"
+                    dest = out_dir / f"{base}.{args.format}"
+                try:
+                    raw = None
+                    if not use_fallback:
+                        prefetch(i - 1)
                         try:
-                            PROGRESS.set_phase("download", "downloading the full video (only needed once)")
-                            full_video = download_full(args.url, Path(tmp) / "full", args)
-                            PROGRESS.start_clip(i, len(clips), reset_clock=True)
-                        except yt_dlp.utils.DownloadError as e:
-                            print(f"   ! download failed: {e}\n   aborting remaining clips", file=sys.stderr)
-                            break
-                    PROGRESS.set_stage("cut", "cutting")
-                    raw = cut_local(full_video, c, Path(tmp) / f"cut{i}", args)
-                work = Path(tmp) / f"work{i}"
-                work.mkdir(exist_ok=True)
-                need_words = args.captions or args.ai_titles
-                ws = get_words() if need_words else None
-                used = finish(raw, dest, args, c, ws, work)
-            except (yt_dlp.utils.DownloadError, subprocess.CalledProcessError, RuntimeError) as e:
-                print(f"   ! failed: {e}", file=sys.stderr)
-                continue
-            print(f"   -> {dest}")
-            made.append(dest)
-            if args.ai_titles:
-                import captions
-                text = (" ".join(w.text for w in used) if used
-                        else captions.text_between(ws or [], c.start, c.end))
-                to_title.append({"file": dest, "name": c.name, "start": c.start, "end": c.end,
-                                 "transcript": text})
+                            PROGRESS.set_stage("download", "downloading")
+                            raw = futures.pop(i - 1).result()
+                        except yt_dlp.utils.DownloadError:
+                            print("   section download blocked; falling back to full download + local cut")
+                            use_fallback = True
+                            stop_prefetch()
+                    if raw is None:
+                        if full_video is None:
+                            print("   downloading full video (once, reused for all clips)...")
+                            try:
+                                PROGRESS.set_phase("download", "downloading the full video (only needed once)")
+                                full_video = download_full(args.url, Path(tmp) / "full", args, info)
+                                PROGRESS.start_clip(i, len(clips), reset_clock=True)
+                            except yt_dlp.utils.DownloadError as e:
+                                print(f"   ! download failed: {e}\n   aborting remaining clips", file=sys.stderr)
+                                break
+                        PROGRESS.set_stage("cut", "cutting")
+                        raw = cut_local(full_video, c, Path(tmp) / f"cut{i}", args)
+                    work = Path(tmp) / f"work{i}"
+                    work.mkdir(exist_ok=True)
+                    need_words = args.captions or args.ai_titles
+                    ws = get_words() if need_words else None
+                    used = finish(raw, dest, args, c, ws, work)
+                except (yt_dlp.utils.DownloadError, subprocess.CalledProcessError, RuntimeError) as e:
+                    print(f"   ! failed: {e}", file=sys.stderr)
+                    continue
+                print(f"   -> {dest}")
+                made.append(dest)
+                if args.ai_titles:
+                    import captions
+                    text = (" ".join(w.text for w in used) if used
+                            else captions.text_between(ws or [], c.start, c.end))
+                    to_title.append({"file": dest, "name": c.name, "start": c.start, "end": c.end,
+                                     "transcript": text})
+
+        finally:
+            stop_prefetch()
+            pool.shutdown(wait=True)  # let running downloads stop before the temp folder goes
 
     if args.ai_titles and to_title:
         import aititles

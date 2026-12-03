@@ -205,11 +205,14 @@
       <label>How many clips <input id="aCount" type="number" min="1" max="50" value="5"></label>
       <label>Clip length (sec) <input id="aLength" type="number" min="3" max="600" value="30"></label>
       <label>Skip intro (sec) <input id="aSkipIntro" type="text" placeholder="auto"></label>
+      <label>Search from <span class="row" style="flex-wrap:nowrap;gap:4px"><input id="aFrom" type="text" placeholder="start" style="width:100%"><button type="button" class="small grabR" data-f="aFrom" title="Use the player's current time">⏱</button></span></label>
+      <label>Search to <span class="row" style="flex-wrap:nowrap;gap:4px"><input id="aTo" type="text" placeholder="end" style="width:100%"><button type="button" class="small grabR" data-f="aTo" title="Use the player's current time">⏱</button></span></label>
       <label class="check"><input id="aSnap" type="checkbox" checked> Start/end at pauses in speech</label>
       <label class="kw">Keywords (comma-separated) <input id="aKeywords" type="text" placeholder="goal, penalty"></label>
       <label class="kw">Caption language <input id="aLang" type="text" value="en" maxlength="10"></label>
     </div>
     <p class="hint" id="aHint"></p>
+    <p class="hint" id="aLongHint" hidden></p>
     <div class="row" style="margin-top:12px">
       <button id="findBtn" type="button">🔍 Find highlights (review first)</button>
       <button id="autoBtn" type="button" class="primary">⚡ Auto clip now</button>
@@ -371,7 +374,8 @@ $("urlForm").addEventListener("submit", async (e) => {
     const changed = !video || video.id !== d.id;
     video = d;
     showError($("embedError"), "");
-    if (changed) restoreClips(d.id);
+    if (changed) { restoreClips(d.id); $("aFrom").value = ""; $("aTo").value = ""; }
+    syncLongHint();
     $("vTitle").textContent = d.title || "";
     $("vChannel").textContent = d.channel ? "· " + d.channel : "";
     $("vDur").textContent = fmt(d.duration);
@@ -493,14 +497,43 @@ function syncMethod() {
   const m = $("aMethod").value;
   document.querySelectorAll(".kw").forEach(e => e.hidden = m !== "keywords");
   $("aHint").textContent = HINTS[m];
+  syncLongHint();
 }
-$("aMethod").addEventListener("change", syncMethod); syncMethod();
+// long videos: say what the audio-based methods will download, and point at the search range
+function syncLongHint() {
+  const m = $("aMethod").value, dur = video ? video.duration || 0 : 0;
+  const from = parseTime($("aFrom").value), to = parseTime($("aTo").value);
+  const span = Math.max(0, (isNaN(to) ? dur : Math.min(to, dur || to)) - (isNaN(from) ? 0 : from));
+  const usesAudio = m === "audio" || m === "auto";
+  const el = $("aLongHint");
+  el.hidden = !(dur >= 3600 && usesAudio);
+  if (el.hidden) return;
+  const mb = Math.max(1, Math.round(span / 3600 * 22));
+  el.textContent = (span < dur - 1)
+    ? `Only ${fmtDur(span)} of this ${fmtDur(dur)} video will be searched (about ${mb} MB of audio).`
+    : `This video is ${fmtDur(dur)} long. Finding highlights downloads its audio (about ${mb} MB, low quality) - ` +
+      `set “Search from / to” to only look at part of it.` + (m === "auto" ? " “Most replayed” alone needs no download." : "");
+}
+$("aMethod").addEventListener("change", syncMethod);
+["aFrom", "aTo"].forEach(id => $(id).addEventListener("input", syncLongHint));
+document.querySelectorAll(".grabR").forEach(b => b.onclick = () => {
+  if (!player || !player.getCurrentTime) return;
+  $(b.dataset.f).value = fmt(Math.floor(currentTime())); syncLongHint();
+});
 
+function checkRange() {
+  const f = $("aFrom").value.trim(), t = $("aTo").value.trim();
+  if (f && isNaN(parseTime(f))) return "Couldn't read the “Search from” time.";
+  if (t && isNaN(parseTime(t))) return "Couldn't read the “Search to” time.";
+  if (f && t && parseTime(t) <= parseTime(f)) return "“Search to” must be after “Search from”.";
+  return "";
+}
 function autoSettings() {
   const skip = $("aSkipIntro").value.trim();
   return { method: $("aMethod").value, count: +$("aCount").value || 5, length: +$("aLength").value || 30,
            keywords: $("aKeywords").value, lang: $("aLang").value || "en",
-           snap: $("aSnap").checked, skip_intro: skip && !isNaN(skip) ? +skip : "auto" };
+           snap: $("aSnap").checked, skip_intro: skip && !isNaN(skip) ? +skip : "auto",
+           search_from: $("aFrom").value.trim(), search_to: $("aTo").value.trim() };
 }
 function clipOptions() {
   return { format: $("format").value, height: +$("height").value, speed: +$("speed").value,
@@ -667,6 +700,7 @@ $("findBtn").onclick = async () => {
   showError($("autoError"), "");
   const url = $("url").value.trim();
   if (!url) return showError($("autoError"), "Paste a video link first.");
+  if (checkRange()) return showError($("autoError"), checkRange());
   setBusy(true);
   $("jobStatus").textContent = "Finding highlights…";
   try {
@@ -689,6 +723,7 @@ $("autoBtn").onclick = async () => {
   showError($("autoError"), "");
   const url = $("url").value.trim();
   if (!url) return showError($("autoError"), "Paste a video link first.");
+  if (checkRange()) return showError($("autoError"), checkRange());
   setBusy(true);
   try { await autoClip(url); }
   catch (err) { showError($("autoError"), err.message); $("jobStatus").textContent = ""; }
@@ -886,6 +921,7 @@ function renderWatch() {
   $("mGo").textContent = todo ? `✂ Make ${todo} clip${todo > 1 ? "s" : ""}` : "✂ Make clips";
 }
 setInterval(renderWatch, 200);
+syncMethod();
 $("mLastN").textContent = replayLen();
 $("timeline").addEventListener("click", (e) => {
   const dur = duration(), r = e.currentTarget.getBoundingClientRect();

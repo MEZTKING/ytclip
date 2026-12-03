@@ -108,6 +108,12 @@ def auto_args(data: dict) -> list[str]:
         args += ["--skip-intro", str(max(0.0, float(a["skip_intro"])))]
     if a.get("snap") is False:
         args.append("--no-snap")
+    for key, flag in (("search_from", "--search-from"), ("search_to", "--search-to")):
+        v = str(a.get(key) or "").strip()
+        if v:
+            if not re.fullmatch(r"[0-9hms:. ]{1,20}", v):
+                raise ValueError("couldn't read the search range")
+            args += [flag, v.replace(" ", "")]
     if method == "keywords":
         kw = str(a.get("keywords", "")).strip()
         if not kw:

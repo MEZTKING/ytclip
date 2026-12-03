@@ -59,6 +59,14 @@ Load a video and just watch it in the app. When something worth keeping happens,
 - Your marks are saved for each video. Reloading the page, or loading the same video later, brings them back.
 - Some videos can't be played outside youtube.com. For those, type the times into the clip list instead.
 
+### Long videos (streams, podcasts, 4-hour VODs)
+
+- **Clips download only their part of the video.** A 30-second clip from a 4-hour stream downloads about 30 seconds of video.
+- **The video info is read once and reused for every clip.** While one clip encodes, the next 3 download in the background.
+- **"Most replayed" needs no download.** Audio-based highlight finding downloads only a low-quality audio track, about 22 MB per hour.
+- **Search range:** set **Search from / to** (or `--search-from` / `--search-to`) to only analyse part of the video. Only that part of the audio is downloaded.
+- **Progress and reliability:** the progress bar shows each step, download speed and time left. Downloads retry on network errors, and expired YouTube stream links are refreshed automatically.
+
 ## Captions, face tracking and AI titles
 
 - **Captions** use the video's YouTube captions, which have per-word timing. For local files or videos without captions, install the optional local transcriber and they're generated on your computer:
@@ -79,6 +87,7 @@ python ytclip.py URL 1:23 -d 30 --vertical           # 30 s from 1:23, 9:16
 python ytclip.py URL --auto 5                        # 5 best moments, automatically
 python ytclip.py URL --auto 5 --method audio --length 20
 python ytclip.py URL --auto 10 --method keywords --keywords "goal, penalty"
+python ytclip.py URL --auto 5 --search-from 1:00:00 --search-to 2:00:00   # only look in that hour
 python ytclip.py URL --auto 5 --list-only > clips.txt   # review/edit, then:
 python ytclip.py URL --clips clips.txt -o clips/
 python ytclip.py URL --chapter "intro" -f gif
