@@ -36,6 +36,7 @@ python app.py                       # web UI, opens your browser
    - **Batch** clips a whole list of links.
 3. **Clips:** edit times, use ⏱ to grab the player's position, ▶ to preview, or add your own clips.
 4. **Options**, then **Make clips**. **Cancel** stops a running job, and **Open clips folder** shows the results.
+5. **Not happy with a clip?** Click **↻ Redo** on it. You can nudge the start and end, switch the framing (centre crop, follow face, or keep the original shape) or turn captions on or off, then make just that clip again.
 
 Your settings are remembered between visits.
 
@@ -98,7 +99,7 @@ python channels.py list
   ```
 
   This works when running from source; the exe doesn't include it.
-- **Face tracking** uses OpenCV with the YuNet face detector (`models/`, MIT licence). If no face is found, it falls back to a centre crop.
+- **Face tracking** uses OpenCV with the YuNet face detector (`models/`, MIT licence). It only follows a face that stays on screen for a real part of the clip. Otherwise it uses a centre crop, which is also what gameplay without a facecam gets.
 - **AI titles** need an Anthropic API key from console.anthropic.com. Paste it in the web UI, where it's stored only on your computer, or set `ANTHROPIC_API_KEY`. All clips from a run go in one request to `claude-opus-5-5`, and the results are saved next to each clip as `.txt` and `.json`.
 
 ## Command line

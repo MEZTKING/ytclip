@@ -81,9 +81,35 @@ def detect_path(video: Path, sample_fps: float = 4.0, log=print, progress=None):
     return sw, sh, fps, out
 
 
+def steady_faces(samples, min_run: int = 3, min_share: float = 0.2):
+    """Keep only faces seen for several samples in a row, and only if they're on screen for a
+    real share of the clip. Brief detections are usually false (a creeper or a villager in
+    gameplay, a face-like pattern) and must not decide where the whole clip is cropped."""
+    cs = [c for _, c, _ in samples]
+    keep: list = [None] * len(cs)
+    i = 0
+    while i < len(cs):
+        if cs[i] is None:
+            i += 1
+            continue
+        j = i
+        while j < len(cs) and cs[j] is not None:
+            j += 1
+        if j - i >= min_run:
+            keep[i:j] = cs[i:j]
+        i = j
+    seen = sum(c is not None for c in keep)
+    if not seen or seen / len(keep) < min_share:
+        return None
+    return [(t, c, w) for (t, _, w), c in zip(samples, keep)]
+
+
 def smooth_path(samples, crop_w: int, src_w: int, dead_zone: float = 0.12, ease: float = 0.35):
     """Turn noisy face centres into smooth crop-left positions [(t, x)]."""
-    if not samples or all(c is None for _, c, _ in samples):
+    if not samples:
+        return None
+    samples = steady_faces(samples)
+    if samples is None:
         return None
     # fill gaps: hold last known position (and back-fill the beginning)
     cs = [c for _, c, _ in samples]
@@ -159,7 +185,7 @@ def plan_crop(video: Path, work_dir: Path, log=print, progress=None):
         return None
     res = smooth_path(samples, crop_w, sw)
     if not res:
-        log("   no faces found - using centre crop")
+        log("   no steady face found - using centre crop")
         return None
     path, cuts = res
     cmd_file = work_dir / "facecrop.cmd"

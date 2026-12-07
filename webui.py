@@ -30,6 +30,8 @@ RES = Path(getattr(sys, "_MEIPASS", HERE))
 JOBS_DIR = (Path.home() / "Videos" / "ytclip") if FROZEN else (HERE / "web_clips")
 INDEX_HTML = RES / "web" / "index.html"
 CLIP_LINE = re.compile(r"^(\S+)\t(\S+)\t(.*)$")
+CLIP_LABEL = re.compile(r"^\[(\d+)/(\d+)\] (\S+) -> (\S+) \(")   # "[2/5] 1:02.00 -> 1:32.00 (30.0s)  name"
+CLIP_DONE = re.compile(r"^\s+-> (.+)$")
 
 
 def ytclip_cmd() -> list[str]:
@@ -52,6 +54,7 @@ def run_job(job_id: str, cmd: list[str]) -> None:
                             encoding="utf-8", errors="replace", bufsize=1, env=env, **kw)
     with jobs_lock:
         job["proc"] = proc
+    current = None
     for line in proc.stdout:
         line = line.rstrip()
         if line.startswith("@@progress "):
@@ -66,8 +69,17 @@ def run_job(job_id: str, cmd: list[str]) -> None:
             m = CLIP_LINE.match(line) if job["kind"] == "suggest" else None
             if m:
                 job["suggestions"].append({"start": m[1], "end": m[2], "name": m[3]})
-            else:
-                job["log"].append(line)
+                continue
+            job["log"].append(line)
+            # remember which times each output file was cut from, so a clip can be redone
+            if (m := CLIP_LABEL.match(line)):
+                try:
+                    current = {"start": ytclip.parse_time(m[3]), "end": ytclip.parse_time(m[4]),
+                               "name": line.split(")", 1)[1].strip() if ")" in line else ""}
+                except ValueError:
+                    current = None
+            elif (m := CLIP_DONE.match(line)) and current:
+                job["clips"][Path(m[1].strip()).name] = current
     proc.wait()
     out_dir = JOBS_DIR / job_id
     with jobs_lock:
@@ -122,10 +134,12 @@ def auto_args(data: dict) -> list[str]:
     return args
 
 
-def launch(kind: str, job_id: str, cmd: list[str]) -> str:
+def launch(kind: str, job_id: str, cmd: list[str], request: dict | None = None) -> str:
     with jobs_lock:
         jobs[job_id] = {"kind": kind, "status": "running", "log": [], "files": [], "suggestions": [],
-                        "progress": None, "started": time.time()}
+                        "progress": None, "started": time.time(), "clips": {},
+                        # what was asked for (minus the clip list): lets the UI redo one clip the same way
+                        "request": {k: v for k, v in (request or {}).items() if k not in ("clips", "auto")}}
     threading.Thread(target=run_job, args=(job_id, cmd), daemon=True).start()
     return job_id
 
@@ -192,7 +206,7 @@ def start_job(data: dict) -> str:
         clips_file = out_dir / "clips.txt"
         clips_file.write_text("\n".join(lines) + "\n")
         cmd += ["--clips", str(clips_file)]
-    return launch("clip", job_id, cmd + cookie_args(data))
+    return launch("clip", job_id, cmd + cookie_args(data), data)
 
 
 def cookie_args(data: dict) -> list[str]:

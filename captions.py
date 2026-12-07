@@ -74,6 +74,33 @@ def parse_json3(data: dict) -> list[Word]:
     return words
 
 
+NOISE_TAG = re.compile(r"^[\[(♪].*[\])♪]$")
+
+
+def clean_words(words: list[Word]) -> list[Word]:
+    """Drop what auto-captions add that nobody says: '>>' speaker-change marks, sound tags
+    like [Music] / [Laughter] / (applause) / ♪, and doubled words from rolling captions."""
+    out: list[Word] = []
+    in_tag = False
+    for w in words:
+        t = w.text.strip()
+        if in_tag:                      # inside a multi-word tag like "[crowd cheering]"
+            in_tag = not t.endswith(("]", ")"))
+            continue
+        t = t.lstrip(">").strip()
+        if not t or t in ("-", "♪", "♪♪"):
+            continue
+        if NOISE_TAG.match(t):
+            continue
+        if t[0] in "[(" and not t.endswith(("]", ")")):
+            in_tag = True
+            continue
+        if out and out[-1].text.lower() == t.lower() and w.start - out[-1].start < 0.3:
+            continue                    # same word twice at the same moment
+        out.append(Word(w.start, w.end, t))
+    return out
+
+
 def fetch_words(url: str, info: dict, lang: str = "en", ydl_opts: dict | None = None) -> list[Word]:
     """Download one caption track for the video and return timed words ([] if none)."""
     track = pick_caption_track(info, lang)
@@ -90,7 +117,7 @@ def fetch_words(url: str, info: dict, lang: str = "en", ydl_opts: dict | None = 
         files = sorted(Path(tmp).glob("*.json3"))
         if not files:
             return []
-        return parse_json3(json.loads(files[0].read_text(encoding="utf-8", errors="replace")))
+        return clean_words(parse_json3(json.loads(files[0].read_text(encoding="utf-8", errors="replace"))))
 
 
 def whisper_available() -> bool:
@@ -195,7 +222,7 @@ def build_ass(words: list[Word], clip_start: float, clip_end: float, width: int,
            "clean" - sentence-case white text, no highlight"""
     ws = [Word(max(0.0, w.start - clip_start), min(clip_end, w.end) - clip_start, w.text)
           for w in words_between(words, clip_start, clip_end)]
-    ws = [w for w in ws if w.end > w.start and _clean(w.text).strip()]
+    ws = [w for w in clean_words(ws) if w.end > w.start and _clean(w.text).strip()]
     if not ws:
         return None
     short = min(width, height)
@@ -218,7 +245,7 @@ def build_ass(words: list[Word], clip_start: float, clip_end: float, width: int,
         t = _clean(w.text)
         return t.upper() if style == "bold" else t
 
-    lines = []
+    events: list[tuple[float, float, str]] = []
     for ci, ch in enumerate(chunks):
         nxt = chunks[ci + 1][0].start if ci + 1 < len(chunks) else ch[-1].end + 0.4
         chunk_end = min(nxt, ch[-1].end + 0.4, clip_end - clip_start)
@@ -228,11 +255,19 @@ def build_ass(words: list[Word], clip_start: float, clip_end: float, width: int,
                 parts = [(f"{{\\c{hl}\\fscx108\\fscy108}}{fmt_word(x)}{{\\c&HFFFFFF&\\fscx100\\fscy100}}"
                           if x is w else fmt_word(x)) for x in ch]
                 start = w.start if wi else w.start
-                lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(max(w_end, start + 0.05))},"
-                             f"Default,,0,0,0,,{' '.join(parts)}")
+                events.append((start, max(w_end, start + 0.05), " ".join(parts)))
         else:
-            lines.append(f"Dialogue: 0,{_ass_time(ch[0].start)},{_ass_time(chunk_end)},Default,,0,0,0,,"
-                         + " ".join(fmt_word(x) for x in ch))
+            events.append((ch[0].start, chunk_end, " ".join(fmt_word(x) for x in ch)))
+    # one caption on screen at a time: cut each line off when the next one starts
+    # (overlapping lines get stacked by the renderer, showing two captions at once)
+    events.sort(key=lambda e: e[0])
+    lines = []
+    for i, (a, b, text) in enumerate(events):
+        if i + 1 < len(events):
+            b = min(b, events[i + 1][0])
+        if b - a < 0.04:
+            continue
+        lines.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Default,,0,0,0,,{text}")
 
     header = f"""[Script Info]
 ScriptType: v4.00+

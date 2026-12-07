@@ -158,6 +158,14 @@
   .vscore .l { font-size: 11px; color: var(--muted); }
   .vscore.hot .n { color: var(--accent); }
   @media (max-width: 640px) { .vcard { grid-template-columns: 1fr auto; } .vcard .thumb { grid-column: 1 / -1; } }
+  .redo { border-top: 1px solid var(--border); padding: 10px; display: grid; gap: 8px; font-size: 13px; }
+  .redo .times { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+  .redo label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+  .redo .row { flex-wrap: nowrap; gap: 4px; }
+  .redo input[type=text] { width: 100%; padding: 5px 7px; }
+  .redo select { padding: 5px 7px; }
+  .result .bar .acts { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
+  .result.redoing { outline: 2px solid var(--accent); outline-offset: -1px; }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
   .tabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   textarea { font: inherit; color: inherit; background: var(--input); border: 1px solid var(--border);
@@ -746,7 +754,7 @@ async function runClip(body) {
   const d = await waitJob(job, $("jobStatus"));
   lastJob = job;
   $("jobStatus").innerHTML = clipStatusText(d);
-  renderResults(job, d.files, d.meta || {});
+  renderResults(job, d.files, d.meta || {}, false, d);
   return d;
 }
 
@@ -850,13 +858,20 @@ $("batchBtn").onclick = async () => {
   setBusy(false);
 };
 
-function renderResults(job, files, meta = {}, append = false) {
+function renderResults(job, files, meta = {}, append = false, jd = null) {
   const box = $("results");
   if (!append) box.innerHTML = "";
   files.forEach(f => {
-    const src = `/files/${job}/${encodeURIComponent(f)}`;
     const card = document.createElement("div");
     card.className = "result";
+    fillCard(card, job, f, meta[f], jd);
+    box.appendChild(card);
+  });
+}
+
+function fillCard(card, job, f, m, jd) {
+    card.innerHTML = "";
+    const src = `/files/${job}/${encodeURIComponent(f)}?v=${Date.now()}`;
     let media;
     if (f.endsWith(".mp4")) { media = document.createElement("video"); media.controls = true; media.preload = "metadata"; }
     else if (f.endsWith(".gif")) { media = document.createElement("img"); media.alt = f; }
@@ -865,10 +880,17 @@ function renderResults(job, files, meta = {}, append = false) {
     const bar = document.createElement("div");
     bar.className = "bar";
     const name = document.createElement("span"); name.textContent = f; name.title = f;
-    const a = document.createElement("a"); a.href = src + "?dl=1"; a.textContent = "Download";
-    bar.append(name, a);
+    const a = document.createElement("a"); a.href = src + "&dl=1"; a.textContent = "Download";
+    const acts = document.createElement("span"); acts.className = "acts";
+    const clip = jd && jd.clips && jd.clips[f];
+    if (clip && jd.request && jd.request.url) {
+      const r = document.createElement("a"); r.href = "#"; r.textContent = "↻ Redo"; r.title = "Not happy with this one? Adjust it and make it again";
+      r.onclick = (e) => { e.preventDefault(); toggleRedo(card, job, f, clip, jd); };
+      acts.append(r);
+    }
+    acts.append(a);
+    bar.append(name, acts);
     card.append(media, bar);
-    const m = meta[f];
     if (m) {
       const box = document.createElement("div"); box.className = "clipmeta";
       const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; box.appendChild(d); };
@@ -879,8 +901,73 @@ function renderResults(job, files, meta = {}, append = false) {
       box.appendChild(copy);
       card.appendChild(box);
     }
-    box.appendChild(card);
+}
+
+// ---------- redo one clip: adjust times / framing / captions and make just that clip again
+function toggleRedo(card, job, f, clip, jd) {
+  const open = card.querySelector(".redo");
+  if (open) { open.remove(); return; }
+  const o = jd.request;
+  const p = document.createElement("div"); p.className = "redo";
+  p.innerHTML = `
+    <div class="times">
+      <label>Start<span class="row"><input type="text" class="rs"><button type="button" class="small" data-d="-1" data-f="rs">−1s</button><button type="button" class="small" data-d="1" data-f="rs">+1s</button></span></label>
+      <label>End<span class="row"><input type="text" class="re"><button type="button" class="small" data-d="-1" data-f="re">−1s</button><button type="button" class="small" data-d="1" data-f="re">+1s</button></span></label>
+    </div>
+    <div class="times">
+      <label>Framing<select class="rv">
+        <option value="center">Vertical, centre crop</option><option value="face">Vertical, follow face</option><option value="none">Keep original shape</option></select></label>
+      <label>Captions<select class="rc"><option value="on">On</option><option value="off">Off</option></select></label>
+    </div>
+    <div class="row" style="flex-wrap:wrap">
+      <button type="button" class="small rp" title="Play this range in the player above">▶ Preview</button>
+      <button type="button" class="small primary rgo">↻ Make it again</button>
+      <button type="button" class="small rx">Cancel</button>
+      <span class="muted rmsg"></span>
+    </div>`;
+  p.querySelector(".rs").value = fmt(clip.start);
+  p.querySelector(".re").value = fmt(clip.end);
+  p.querySelector(".rv").value = !o.vertical ? "none" : (o.vertical_mode === "face" ? "face" : "center");
+  p.querySelector(".rc").value = o.captions && o.captions.enabled ? "on" : "off";
+  p.querySelectorAll("[data-d]").forEach(b => b.onclick = () => {
+    const i = p.querySelector("." + b.dataset.f), t = parseTime(i.value);
+    if (!isNaN(t)) i.value = fmt(Math.max(0, t + +b.dataset.d));
   });
+  p.querySelector(".rx").onclick = () => p.remove();
+  p.querySelector(".rp").onclick = () => {
+    const s = parseTime(p.querySelector(".rs").value);
+    if ($("url").value.trim() !== o.url) { $("url").value = o.url; loadVideo().then(ok => ok && setTimeout(() => { player.seekTo(s, true); player.playVideo(); }, 800)); }
+    else if (player && player.seekTo && !isNaN(s)) { player.seekTo(s, true); player.playVideo(); }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  p.querySelector(".rgo").onclick = () => redoClip(card, f, jd, p);
+  card.appendChild(p);
+}
+
+async function redoClip(card, f, jd, p) {
+  const msg = p.querySelector(".rmsg"), go = p.querySelector(".rgo");
+  const s = parseTime(p.querySelector(".rs").value), e = parseTime(p.querySelector(".re").value);
+  if (isNaN(s) || isNaN(e)) return msg.textContent = "Couldn't read the times.";
+  if (e <= s) return msg.textContent = "End must be after start.";
+  const o = jd.request, framing = p.querySelector(".rv").value;
+  const body = { ...o, clips: [{ start: fmt(s), end: fmt(e), name: f.replace(/\.[^.]+$/, "") }],
+                 padding: 0,  // the times shown already include any padding
+                 vertical: framing !== "none", vertical_mode: framing === "face" ? "face" : "center",
+                 captions: { ...(o.captions || {}), enabled: p.querySelector(".rc").value === "on" } };
+  go.disabled = true; msg.textContent = busy ? "Waiting for the current job…" : "";
+  while (busy) await new Promise(r => setTimeout(r, 500));
+  setBusy(true); card.classList.add("redoing"); msg.textContent = "Making it again…";
+  try {
+    const { job } = await api("/api/clip", body);
+    const d = await waitJob(job, $("jobStatus"));
+    lastJob = job;
+    if (!d.files.length) throw new Error(d.status === "cancelled" ? "Cancelled" : "Failed - see log");
+    const nf = d.files[0];
+    fillCard(card, job, nf, (d.meta || {})[nf], d);
+    $("jobStatus").innerHTML = `<span class="status-ok">✓ ${nf} redone</span>`;
+  } catch (err) {
+    msg.textContent = err.message; go.disabled = false;
+  } finally { setBusy(false); card.classList.remove("redoing"); }
 }
 
 // ================================================================ watch & clip
@@ -1212,7 +1299,7 @@ async function pumpLive() {
         const d = await waitJob(job, $("jobStatus"));
         lastJob = job;
         setMade(row, d.status === "done" && d.files.length ? "made" : "failed");
-        renderResults(job, d.files, d.meta || {}, true);
+        renderResults(job, d.files, d.meta || {}, true, d);
         $("jobStatus").innerHTML = d.status === "done" ? `<span class="status-ok">✓ Clip ${clipRows().indexOf(row) + 1} ready</span>` : clipStatusText(d);
       } catch (err) {
         setMade(row, "failed"); showError($("goError"), err.message);
