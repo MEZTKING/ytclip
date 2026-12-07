@@ -32,6 +32,7 @@ INDEX_HTML = RES / "web" / "index.html"
 CLIP_LINE = re.compile(r"^(\S+)\t(\S+)\t(.*)$")
 CLIP_LABEL = re.compile(r"^\[(\d+)/(\d+)\] (\S+) -> (\S+) \(")   # "[2/5] 1:02.00 -> 1:32.00 (30.0s)  name"
 CLIP_DONE = re.compile(r"^\s+-> (.+)$")
+CLIP_FRAME = re.compile(r"^\s+framing: fixed at ([0-9.]+)%")
 
 
 def ytclip_cmd() -> list[str]:
@@ -78,6 +79,8 @@ def run_job(job_id: str, cmd: list[str]) -> None:
                                "name": line.split(")", 1)[1].strip() if ")" in line else ""}
                 except ValueError:
                     current = None
+            elif (m := CLIP_FRAME.match(line)) and current:
+                current["crop_x"] = float(m[1]) / 100
             elif (m := CLIP_DONE.match(line)) and current:
                 job["clips"][Path(m[1].strip()).name] = current
     proc.wait()
@@ -167,7 +170,10 @@ def start_job(data: dict) -> str:
         if e <= s:
             raise ValueError(f"clip {i}: end must be after start")
         name = re.sub(r"[^\w\s-]", "", str(c.get("name", "")))[:60].strip()
-        lines.append(f"{s} {e} {name}".rstrip())
+        crop = ""
+        if c.get("crop_x") not in (None, ""):
+            crop = f"crop={min(1.0, max(0.0, float(c['crop_x']))):.4f} "
+        lines.append(f"{s} {e} {crop}{name}".rstrip())
 
     fmt = data.get("format", "mp4")
     if fmt not in FORMATS:
@@ -225,6 +231,7 @@ def video_info(url: str) -> dict:
         "title": info.get("title"),
         "channel": info.get("channel") or info.get("uploader"),
         "duration": info.get("duration") or 0,
+        "width": info.get("width"), "height": info.get("height"),
         "thumbnail": info.get("thumbnail"),
         "chapters": [{"title": c["title"], "start": c["start_time"], "end": c["end_time"]}
                      for c in info.get("chapters") or []],

@@ -166,6 +166,19 @@
   .redo select { padding: 5px 7px; }
   .result .bar .acts { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
   .result.redoing { outline: 2px solid var(--accent); outline-offset: -1px; }
+  /* the Shorts frame drawn over the player */
+  .frame { pointer-events: none; }
+  .frame .box { position: absolute; pointer-events: auto; cursor: grab; touch-action: none;
+                box-shadow: 0 0 0 9999px rgba(0,0,0,.5); outline: 2px solid #fff; outline-offset: -2px; }
+  .frame .box.auto { outline-style: dashed; outline-color: rgba(255,255,255,.75); }
+  .frame .box.custom { outline-color: var(--accent); }
+  .frame .box.dragging { cursor: grabbing; }
+  .frame .flabel { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+                   background: rgba(0,0,0,.72); color: #fff; font-size: 11.5px; padding: 3px 8px; border-radius: 999px; }
+  .frame .flabel a { color: #ffd54f; margin-left: 6px; cursor: pointer; }
+  .frame .capline { position: absolute; left: 8%; right: 8%; text-align: center; color: #fff; font-weight: 800;
+                    font-size: 11px; letter-spacing: .02em; text-shadow: 0 0 3px #000, 0 0 3px #000; opacity: .9; }
+  .clip button.fr.custom { border-color: var(--accent); color: var(--accent); }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
   .tabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   textarea { font: inherit; color: inherit; background: var(--input); border: 1px solid var(--border);
@@ -242,7 +255,9 @@
     <div id="videoBox" hidden>
       <div class="watchSlot" id="watchSlot">
         <div class="watch" id="watch">
-          <div class="player"><div id="player"></div></div>
+          <div class="player"><div id="player"></div>
+            <div class="frame" id="frame" hidden><div class="box" id="frameBox"><span class="flabel" id="frameLabel"></span><div class="capline" id="frameCap" hidden>CAPTIONS APPEAR HERE</div></div></div>
+          </div>
           <div class="watchbar">
             <div class="row">
               <button type="button" class="small" id="mIn" title="Mark where a clip starts">⏺ Start<kbd>I</kbd></button>
@@ -263,6 +278,7 @@
                 <label class="opt">Last <input id="mLen" type="number" min="3" max="600" value="30"> s</label>
                 <label class="opt"><input id="liveMake" type="checkbox"> Make each clip right away</label>
                 <label class="opt hideMini"><input id="pinPlayer" type="checkbox" checked> Keep player on screen</label>
+                <label class="opt hideMini" id="showFrameOpt" hidden title="Shows exactly what will be in the vertical clip. Drag it to choose the centre."><input id="showFrame" type="checkbox" checked> Show Shorts frame</label>
                 <button type="button" class="small primary" id="mGo">✂ Make clips</button>
               </span>
             </div>
@@ -353,6 +369,7 @@
         <label class="vopt">Framing
           <select id="verticalMode"><option value="face">Follow the speaker's face</option><option value="center">Fixed centre</option></select>
         </label>
+        <p class="hint vopt" style="grid-column:1/-1;margin:0">Tip: the Shorts frame on the video shows what will be visible. Drag it to choose the centre for a clip — that clip then keeps exactly that framing.</p>
       </div>
     </div>
 
@@ -506,7 +523,7 @@ function addClip(start = "", end = "", name = "") {
     <label>Start<div class="row"><input class="start" type="text" placeholder="0:00"><button type="button" class="small grab" data-f="start" title="Use current player time">⏱</button></div></label>
     <label>End<div class="row"><input class="end" type="text" placeholder="0:30"><button type="button" class="small grab" data-f="end" title="Use current player time">⏱</button></div></label>
     <label class="name">Name (optional)<input class="nm" type="text" placeholder="best-moment"></label>
-    <div class="row"><span class="badge"></span><button type="button" class="small preview" title="Play this range">▶</button><button type="button" class="small rm" title="Remove">✕</button></div>`;
+    <div class="row"><span class="badge"></span><button type="button" class="small fr" title="Framing: automatic. Play the clip and drag the Shorts frame on the video to choose it.">↔</button><button type="button" class="small preview" title="Play this range">▶</button><button type="button" class="small rm" title="Remove">✕</button></div>`;
   div.querySelector(".start").value = start;
   div.querySelector(".end").value = end;
   div.querySelector(".nm").value = name;
@@ -519,7 +536,13 @@ function addClip(start = "", end = "", name = "") {
   div.addEventListener("input", saveClips);
   div.querySelector(".preview").onclick = () => {
     const s = parseTime(div.querySelector(".start").value);
+    previewRow = div;
     if (player && !isNaN(s)) { player.seekTo(s, true); player.playVideo(); }
+  };
+  div.querySelector(".fr").onclick = () => {  // jump to the clip so its frame can be dragged
+    div.querySelector(".preview").click();
+    if (!$("vertical").checked) flashStatus("Turn on “Make vertical” in Options to choose the framing.");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
   div.querySelector(".rm").onclick = () => { div.remove(); if (!rows.children.length) addClip(); saveClips(); };
   rows.appendChild(div);
@@ -546,7 +569,8 @@ let clipsVideo = null;
 function saveClips() {
   if (!clipsVideo) return;
   const rows = clipRows().map(r => ({ start: r.querySelector(".start").value, end: r.querySelector(".end").value,
-                                      name: r.querySelector(".nm").value, made: r.dataset.made === "made" }))
+                                      name: r.querySelector(".nm").value, made: r.dataset.made === "made",
+                                      crop_x: r.dataset.cropx ? +r.dataset.cropx : null }))
                          .filter(c => c.start || c.end);
   try { rows.length ? localStorage.setItem("ytclip.clips." + clipsVideo, JSON.stringify(rows))
                     : localStorage.removeItem("ytclip.clips." + clipsVideo); } catch (e) {}
@@ -556,7 +580,7 @@ function restoreClips(id) {
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem("ytclip.clips." + id) || "[]"); } catch (e) {}
   $("clips").innerHTML = "";
-  saved.forEach(c => { const r = addClip(c.start, c.end, c.name); if (c.made) setMade(r, "made"); });
+  saved.forEach(c => { const r = addClip(c.start, c.end, c.name); if (c.crop_x != null) setRowCrop(r, c.crop_x); if (c.made) setMade(r, "made"); });
   if (!saved.length) addClip();
   clipsVideo = id;
   if (saved.length) flashStatus(`Restored ${saved.length} clip(s) you marked on this video before.`);
@@ -568,7 +592,7 @@ addClip();
 const OPT_IDS = ["format", "height", "speed", "padding", "vertical", "mute", "fullDownload", "cookies",
                  "aMethod", "aCount", "aLength", "aKeywords", "aLang", "autoOnPaste", "aSkipIntro", "aSnap",
                  "verticalMode", "captions", "capStyle", "capWords", "capPos", "capColor", "capLang", "aiTitles",
-                 "mLen", "liveMake", "pinPlayer"];
+                 "mLen", "liveMake", "pinPlayer", "showFrame"];
 function saveOpts() {
   const o = {}; OPT_IDS.forEach(id => { const e = $(id); o[id] = e.type === "checkbox" ? e.checked : e.value; });
   try { localStorage.setItem("ytclip-opts", JSON.stringify(o)); } catch (e) {}
@@ -778,7 +802,7 @@ $("go").onclick = async () => {
     const e = end.startsWith("+") ? s + parseFloat(end.slice(1)) : parseTime(end);
     if (isNaN(s) || isNaN(e)) return showError($("goError"), `Clip ${i + 1}: couldn't read the times.`);
     if (e <= s) return showError($("goError"), `Clip ${i + 1}: end must be after start.`);
-    clips.push({ start, end, name: row.querySelector(".nm").value.trim() });
+    clips.push({ start, end, name: row.querySelector(".nm").value.trim(), crop_x: rowCrop(row) });
   }
   if (!clips.length) return showError($("goError"), "Add at least one clip with a start and end — or use Automatic.");
   setBusy(true);
@@ -916,9 +940,10 @@ function toggleRedo(card, job, f, clip, jd) {
     </div>
     <div class="times">
       <label>Framing<select class="rv">
-        <option value="center">Vertical, centre crop</option><option value="face">Vertical, follow face</option><option value="none">Keep original shape</option></select></label>
+        <option value="center">Vertical, centre crop</option><option value="face">Vertical, follow face</option><option value="fixed">Vertical, fixed position</option><option value="none">Keep original shape</option></select></label>
       <label>Captions<select class="rc"><option value="on">On</option><option value="off">Off</option></select></label>
     </div>
+    <label class="rposl" hidden>Position: <span class="rposv"></span> (0% = left edge, 100% = right edge)<input type="range" class="rpos" min="0" max="100" step="1"></label>
     <div class="row" style="flex-wrap:wrap">
       <button type="button" class="small rp" title="Play this range in the player above">▶ Preview</button>
       <button type="button" class="small primary rgo">↻ Make it again</button>
@@ -927,7 +952,11 @@ function toggleRedo(card, job, f, clip, jd) {
     </div>`;
   p.querySelector(".rs").value = fmt(clip.start);
   p.querySelector(".re").value = fmt(clip.end);
-  p.querySelector(".rv").value = !o.vertical ? "none" : (o.vertical_mode === "face" ? "face" : "center");
+  p.querySelector(".rv").value = !o.vertical ? "none" : clip.crop_x != null ? "fixed" : (o.vertical_mode === "face" ? "face" : "center");
+  p.querySelector(".rpos").value = Math.round((clip.crop_x != null ? clip.crop_x : 0.5) * 100);
+  const syncPos = () => { p.querySelector(".rposl").hidden = p.querySelector(".rv").value !== "fixed";
+                          p.querySelector(".rposv").textContent = p.querySelector(".rpos").value + "%"; };
+  p.querySelector(".rv").addEventListener("change", syncPos); p.querySelector(".rpos").addEventListener("input", syncPos); syncPos();
   p.querySelector(".rc").value = o.captions && o.captions.enabled ? "on" : "off";
   p.querySelectorAll("[data-d]").forEach(b => b.onclick = () => {
     const i = p.querySelector("." + b.dataset.f), t = parseTime(i.value);
@@ -950,7 +979,8 @@ async function redoClip(card, f, jd, p) {
   if (isNaN(s) || isNaN(e)) return msg.textContent = "Couldn't read the times.";
   if (e <= s) return msg.textContent = "End must be after start.";
   const o = jd.request, framing = p.querySelector(".rv").value;
-  const body = { ...o, clips: [{ start: fmt(s), end: fmt(e), name: f.replace(/\.[^.]+$/, "") }],
+  const crop_x = framing === "fixed" ? +p.querySelector(".rpos").value / 100 : null;
+  const body = { ...o, clips: [{ start: fmt(s), end: fmt(e), name: f.replace(/\.[^.]+$/, ""), crop_x }],
                  padding: 0,  // the times shown already include any padding
                  vertical: framing !== "none", vertical_mode: framing === "face" ? "face" : "center",
                  captions: { ...(o.captions || {}), enabled: p.querySelector(".rc").value === "on" } };
@@ -987,6 +1017,7 @@ function finishClip(start, end) {
   start = Math.max(0, start);
   if (end - start < 0.5) return flashStatus("That clip would be shorter than half a second - not added.");
   const row = addClip(fmt(start), fmt(end), "");
+  if (frameX != null) setRowCrop(row, frameX);
   markedStack.push(row);
   row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
   flashStatus(`Clip ${clipRows().indexOf(row) + 1} added: ${fmt(start)} → ${fmt(end)} (${fmtDur(end - start)}).`);
@@ -1092,6 +1123,99 @@ function renderWatch() {
   $("mGo").textContent = todo ? `✂ Make ${todo} clip${todo > 1 ? "s" : ""}` : "✂ Make clips";
 }
 setInterval(renderWatch, 200);
+
+// ================================================================ Shorts frame (choose what's visible)
+let frameX = null;      // framing for new clips you mark (null = automatic)
+let previewRow = null;  // the clip last played with ▶
+function rowCrop(row) { return row.dataset.cropx ? +row.dataset.cropx : null; }
+function setRowCrop(row, x) {
+  if (x == null) delete row.dataset.cropx; else row.dataset.cropx = x.toFixed(4);
+  const b = row.querySelector(".fr");
+  b.classList.toggle("custom", x != null);
+  b.textContent = x == null ? "↔" : `↔ ${Math.round(x * 100)}%`;
+  b.title = x == null ? "Framing: automatic. Play the clip and drag the Shorts frame on the video to choose it."
+                      : "Framing chosen by you - play the clip to see or change it";
+  setMade(row, row.dataset.made === "made" ? null : row.dataset.made || null);  // a made clip needs remaking
+  saveClips();
+}
+function activeRow() {
+  const t = currentTime();
+  const inside = (r) => { const [s, e] = rowRange(r); return s <= t && t <= e; };
+  if (previewRow && previewRow.isConnected && inside(previewRow)) return previewRow;
+  return clipRows().find(inside) || null;
+}
+// where the video is drawn inside the 16:9 player, and the 9:16 crop in screen pixels
+function frameGeometry() {
+  const pl = $("watch").querySelector(".player").getBoundingClientRect();
+  const sw = (video && video.width) || 16, sh = (video && video.height) || 9;
+  const a = sw / sh, W = pl.width, H = pl.height;
+  const dw = a > W / H ? W : H * a, dh = a > W / H ? W / a : H;
+  const dx = (W - dw) / 2, dy = (H - dh) / 2;
+  const cw = Math.min(sw, sh * 9 / 16) / sw * dw, ch = Math.min(sh, sw * 16 / 9) / sh * dh;
+  return { dx, dy, dw, dh, cw, ch };
+}
+function clampX(x, g) { const half = g.cw / g.dw / 2; return Math.min(1 - half, Math.max(half, x)); }
+function renderFrame() {
+  const on = hasPlayer() && $("vertical").checked && $("format").value !== "mp3" && !$("videoBox").hidden;
+  $("showFrameOpt").hidden = !on;
+  const show = on && $("showFrame").checked;
+  $("frame").hidden = !show;
+  if (!show || frameDrag) return;
+  const g = frameGeometry(), row = activeRow();
+  const x = row ? rowCrop(row) : frameX;
+  const box = $("frameBox"), auto = x == null;
+  const cx = clampX(auto ? 0.5 : x, g);
+  box.style.width = g.cw + "px"; box.style.height = g.ch + "px";
+  box.style.left = (g.dx + cx * g.dw - g.cw / 2) + "px"; box.style.top = (g.dy + (g.dh - g.ch) / 2) + "px";
+  box.classList.toggle("auto", auto); box.classList.toggle("custom", !auto);
+  const n = row ? `Clip ${clipRows().indexOf(row) + 1}` : "New clips";
+  const how = auto ? ($("verticalMode").value === "face" ? "follows the face" : "centre") : `fixed at ${Math.round(cx * 100)}%`;
+  $("frameLabel").innerHTML = "";
+  $("frameLabel").append(`${n}: ${how}` + (auto ? " · drag to choose" : ""));
+  if (!auto) {
+    const r = document.createElement("a"); r.textContent = "↺ auto"; r.title = "Back to automatic framing";
+    r.onpointerdown = (e) => e.stopPropagation();
+    r.onclick = () => { if (row) setRowCrop(row, null); else frameX = null; renderFrame(); };
+    $("frameLabel").append(r);
+  }
+  // where the captions will sit
+  const cap = $("frameCap");
+  cap.hidden = !$("captions").checked;
+  const pos = $("capPos").value;
+  cap.style.top = pos === "top" ? "18%" : pos === "center" ? "48%" : "";
+  cap.style.bottom = pos === "bottom" ? "18%" : "";
+}
+let frameDrag = null;
+$("frameBox").addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  const g = frameGeometry(), box = $("frameBox");
+  frameDrag = { g, startX: e.clientX, left: parseFloat(box.style.left), row: activeRow() };
+  box.setPointerCapture(e.pointerId); box.classList.add("dragging");
+});
+$("frameBox").addEventListener("pointermove", (e) => {
+  if (!frameDrag) return;
+  const { g, startX, left } = frameDrag;
+  const x = clampX((left + (e.clientX - startX) - g.dx + g.cw / 2) / g.dw, g);
+  const box = $("frameBox");
+  box.style.left = (g.dx + x * g.dw - g.cw / 2) + "px";
+  box.classList.remove("auto"); box.classList.add("custom");
+  frameDrag.x = x;
+  $("frameLabel").firstChild && ($("frameLabel").firstChild.textContent =
+    `${frameDrag.row ? "Clip " + (clipRows().indexOf(frameDrag.row) + 1) : "New clips"}: fixed at ${Math.round(x * 100)}%`);
+});
+function endFrameDrag() {
+  if (!frameDrag) return;
+  const { row, x } = frameDrag;
+  frameDrag = null; $("frameBox").classList.remove("dragging");
+  if (x == null) return;  // a click without moving
+  if (row && row.isConnected) { setRowCrop(row, x); flashStatus(`Clip ${clipRows().indexOf(row) + 1} framing set to ${Math.round(x * 100)}%.`); }
+  else { frameX = x; flashStatus(`New clips you mark will use this framing (${Math.round(x * 100)}%).`); }
+  renderFrame();
+}
+$("frameBox").addEventListener("pointerup", endFrameDrag);
+$("frameBox").addEventListener("pointercancel", endFrameDrag);
+setInterval(renderFrame, 200);
+["vertical", "verticalMode", "captions", "capPos", "format", "showFrame"].forEach(id => $(id).addEventListener("change", renderFrame));
 
 // ================================================================ channels
 function showView(v) {
@@ -1295,7 +1419,7 @@ async function pumpLive() {
       setMade(row, "making");
       setBusy(true);
       try {
-        const { job } = await api("/api/clip", { url, clips: [{ start: fmt(s), end: fmt(e), name: row.querySelector(".nm").value.trim() }], ...clipOptions() });
+        const { job } = await api("/api/clip", { url, clips: [{ start: fmt(s), end: fmt(e), name: row.querySelector(".nm").value.trim(), crop_x: rowCrop(row) }], ...clipOptions() });
         const d = await waitJob(job, $("jobStatus"));
         lastJob = job;
         setMade(row, d.status === "done" && d.files.length ? "made" : "failed");

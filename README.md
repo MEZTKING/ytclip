@@ -60,6 +60,15 @@ Load a video and just watch it in the app. When something worth keeping happens,
 - Your marks are saved for each video. Reloading the page, or loading the same video later, brings them back.
 - Some videos can't be played outside youtube.com. For those, type the times into the clip list instead.
 
+### Choosing what's visible in a Short
+
+With **Make vertical** on, the player shows the Shorts frame: the bright 9:16 area is exactly what ends up in the clip, and the rest is dimmed. If captions are on, it also shows where they'll be.
+
+- **Drag the frame** to choose the centre. While the video is inside one of your clips, dragging sets that clip's framing. Otherwise it sets the framing for clips you mark next.
+- A clip with a chosen position shows `↔ 42%` in the clip list and is cropped at exactly that spot, with no face tracking. **↺ auto** in the frame's label switches it back to automatic.
+- **↻ Redo** on a finished clip can also switch to a fixed position, with a slider.
+- Command line: add `crop=0.42` after the times in a clips file, or use `--crop-x 0.42` (0 = left edge, 0.5 = middle, 1 = right edge).
+
 ### Channels: find clippable videos automatically
 
 Open the **📺 Channels** tab and add channels by `@handle`, channel link or playlist link.

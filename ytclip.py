@@ -79,6 +79,7 @@ class Clip:
     start: float
     end: float
     name: str | None = None
+    crop_x: float | None = None  # vertical crop centre, 0..1 across the frame (None = automatic)
 
     @property
     def duration(self) -> float:
@@ -101,10 +102,14 @@ def read_clips_file(path: Path) -> list[Clip]:
             continue
         parts = line.split(None, 2)
         if len(parts) < 2:
-            raise ValueError(f"{path}:{n}: expected 'START END [name]'")
+            raise ValueError(f"{path}:{n}: expected 'START END [crop=0..1] [name]'")
         start = parse_time(parts[0])
-        clips.append(Clip(start, resolve_end(start, parts[1], None),
-                          parts[2].strip() if len(parts) > 2 else None))
+        rest = parts[2].strip() if len(parts) > 2 else ""
+        crop_x = None
+        if (m := re.match(r"crop=([0-9.]+)\s*", rest)):  # fixed framing for --vertical
+            crop_x = min(1.0, max(0.0, float(m[1])))
+            rest = rest[m.end():]
+        clips.append(Clip(start, resolve_end(start, parts[1], None), rest or None, crop_x))
     return clips
 
 
@@ -379,7 +384,12 @@ def finish(src: Path, out: Path, args, clip: "Clip | None" = None, words=None,
     out_w, out_h = probe_size(src) if args.format != "mp3" else (0, 0)
     if args.vertical and args.format != "mp3":
         face = None
-        if getattr(args, "vertical_mode", "face") == "face":
+        cx = clip.crop_x if clip is not None and clip.crop_x is not None else getattr(args, "crop_x", None)
+        if cx is not None:  # position chosen by hand: no face tracking
+            print(f"   framing: fixed at {cx * 100:.1f}%")
+            face = (f"crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':"
+                    f"'max(0,min(iw-ow,iw*{cx:.4f}-ow/2))':'(ih-oh)/2'")
+        elif getattr(args, "vertical_mode", "face") == "face":
             import facetrack
             if facetrack.available():
                 PROGRESS.set_stage("face", "finding the speaker's face")
@@ -464,6 +474,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vertical", action="store_true", help="crop to 9:16 for Shorts/TikTok/Reels")
     p.add_argument("--vertical-mode", choices=["face", "center"], default="face",
                    help="face = follow the speaker's face (default), center = fixed centre crop")
+    p.add_argument("--crop-x", type=float, metavar="0-1",
+                   help="with --vertical: fixed crop centre across the frame (0 = left, 0.5 = middle, 1 = right)")
     p.add_argument("--speed", type=float, default=1.0, help="playback speed, 0.5-2.0")
     p.add_argument("--mute", action="store_true", help="drop audio (mp4 only)")
     p.add_argument("--crf", type=int, default=20, help="x264 quality when re-encoding (lower=better)")
